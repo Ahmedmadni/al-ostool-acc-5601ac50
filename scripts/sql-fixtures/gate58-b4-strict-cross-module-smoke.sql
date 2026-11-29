@@ -67,6 +67,17 @@ begin
  end loop;
  if _count<>10 then raise exception 'G58_B4_STRICT_SOURCE_COVERAGE_INCOMPLETE'; end if;
 
+ -- A closed period denies every new journal, regardless of source module.
+ begin
+   update public.onexa_fiscal_periods set status='closed'
+   where tenant_id='tenant-smoke-A' and legal_entity_id=_entity and period_code='2026-11';
+   perform public.onexa_post_journal(_entity,'sales_invoice','NEG-CLOSED-PERIOD',1,
+     'approved','{}'::jsonb,date '2026-11-18','2026-11','SAR','closed period',_good);
+   raise exception 'G58_B4_NEW_POST_IN_CLOSED_PERIOD_ACCEPTED';
+ exception when others then
+   if sqlerrm <> 'ONEXA_PERIOD_NOT_OPEN' then raise; end if;
+ end;
+
  -- 0.004 discrepancy previously passed both B4 and header CHECK.
  begin
   perform public.onexa_post_journal(_entity,'sales_invoice','NEG-IMBAL',1,

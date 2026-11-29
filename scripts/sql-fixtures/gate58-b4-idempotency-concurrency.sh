@@ -69,6 +69,27 @@ if [[ "$locked" != "1" ]]; then
   exit 1
 fi
 
+# An actual concurrent closing UPDATE must wait for the publisher's
+# SHARE row lock, not merely for the source-key advisory lock.
+if psql -X -v ON_ERROR_STOP=1 -Atq >"$tmp/close.log" 2>&1 <<'SQL'
+begin;
+set local lock_timeout = '200ms';
+update public.onexa_fiscal_periods set status='closed'
+where tenant_id='tenant-smoke-A'
+  and legal_entity_id='a0000000-0000-4000-8000-000000000001'
+  and period_code='2026-11';
+rollback;
+SQL
+then
+  echo "B4_CONCURRENT_PERIOD_CLOSE_NOT_BLOCKED" >&2
+  exit 1
+fi
+if ! grep -q 'lock timeout' "$tmp/close.log"; then
+  cat "$tmp/close.log" >&2
+  exit 1
+fi
+echo "B4_CONCURRENT_PERIOD_CLOSE_BLOCKED"
+
 if psql -X -v ON_ERROR_STOP=1 -Atq -f "$tmp/second.sql" >"$tmp/second.log" 2>&1; then
   cat "$tmp/second.log" >&2
   echo "Conflicting concurrent B4 posting unexpectedly accepted" >&2

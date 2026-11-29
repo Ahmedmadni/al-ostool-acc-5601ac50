@@ -73,7 +73,8 @@ begin
     and p.legal_entity_id = _legal_entity_id
     and p.period_code = _period_code
     and p.status = 'open'
-    and _accounting_date between p.starts_on and p.ends_on;
+    and _accounting_date between p.starts_on and p.ends_on
+  for share;
 
   if v_period_id is null then
     raise exception 'ONEXA_PERIOD_NOT_OPEN';
