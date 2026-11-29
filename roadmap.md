@@ -1,6 +1,10 @@
 # ONEXA development acceptance
 
-- [ ] November 29 Phase 23 source-only: independent B4 trial balance read RPC by legal entity, fiscal period and currency; retain historical original plus reversal, expose opening/movements/closing as exact decimal strings and reject inconsistent ledger receipts. Synthetic real-B4 CI pending. Imported TB remains distinct. No UI switch or hosted changes; restored Staging and entity authorization/coverage/finance signoff required.
+- [ ] November 29 Phase 24 continuation: classify B4 accounts within the same database read snapshot; reject ambiguous/unknown classifications. Exact BigInt preview separates period income-account activity from cumulative closing balances and includes cumulative unclosed income once in equity. This is not a certified income statement: opening history and closing-entry policy remain unverified. Runtime flag stays off; CI pending.
+
+- [ ] November 29 Phase 24 source-only: disabled-by-default B4 read-only preview in financial workspace with explicit entity/period/currency, principal-scoped query keys, exact decimal validation, no imported fallback and export only after valid response. Not a full financial statement or complete opening balance certification. #121 atomic import CI passed but deployment remains blocked on restored Staging. No hosted SQL or flags changed.
+
+- [x] November 29 Phase 23 source-only (PR #122, CI 5/5): independent B4 trial balance read RPC by legal entity, fiscal period and currency; retain historical original plus reversal, expose opening/movements/closing as exact decimal strings and reject inconsistent ledger receipts. Synthetic real-B4 CI pending. Imported TB remains distinct. No UI switch or hosted changes; restored Staging and entity authorization/coverage/finance signoff required.
 
 - [ ] November 29 Phase 21 source-only: prevent incomplete/error trial-balance reports, paginate imported snapshots, resolve each account once (including inactive historical detail accounts), reject mixed periods/unmapped nonzero balances and exact SAR imbalance, and replace fictitious denominator=1 KPI values with unavailable ratios. This is imported trial balance reporting, not authoritative B4 GL reporting. Atomic import replacement and verified GL reporting remain separate work. CI pending; no hosted writes.
 

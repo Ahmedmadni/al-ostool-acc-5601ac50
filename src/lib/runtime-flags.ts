@@ -129,3 +129,8 @@ export const ONEXA_RUNTIME_READINESS = {
   leasePropertyReport: ONEXA_LEASE_PROPERTY_REPORT_ENABLED,
   leaseAging: ONEXA_LEASE_AGING_ENABLED,
 } as const;
+
+// Read-only B4 trial balance preview, separate from imported statements.
+// Keep disabled until the report RPC and tenant/entity acceptance are verified.
+export const ONEXA_B4_TRIAL_BALANCE_ENABLED =
+  import.meta.env.VITE_ENABLE_ONEXA_B4_TRIAL_BALANCE === "true";

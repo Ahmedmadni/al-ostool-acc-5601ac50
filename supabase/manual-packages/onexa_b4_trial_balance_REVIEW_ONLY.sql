@@ -42,8 +42,12 @@ begin
       count(l.id) filter(where l.tenant_id is distinct from _tenant
         or l.debit is null or l.credit is null
         or not ((l.debit>0 and l.credit=0) or (l.credit>0 and l.debit=0))
-        or not exists (select 1 from public.chart_of_accounts a
-          where a.tenant_id=_tenant and a.code=l.account_code and a.account_type='detail')) invalid_count
+        or (select count(*) from public.chart_of_accounts a
+          where a.tenant_id=_tenant and a.code=l.account_code and a.account_type='detail'
+          and a.category::text in ('assets','liabilities','equity','revenue','cost_of_revenue',
+            'operating_expenses','other_income','other_expenses')) <> 1
+        or (select count(*) from public.chart_of_accounts a
+          where a.tenant_id=_tenant and a.code=l.account_code) <> 1) invalid_count
     from headers h left join public.onexa_journal_lines l on l.journal_id=h.id
     group by h.id
   ), invalid as (
@@ -79,13 +83,14 @@ begin
           and h.source_document_id=orig.id::text and h.source_revision=1
           and orig.total_debit=h.total_credit and orig.total_credit=h.total_debit))
   ), accounts as (
-    select l.account_code,
+    select l.account_code,a.category::text category,
       coalesce(sum(l.debit-l.credit) filter(where h.accounting_date<_period.starts_on),0) opening,
       coalesce(sum(l.debit) filter(where h.accounting_date>=_period.starts_on),0) movement_debit,
       coalesce(sum(l.credit) filter(where h.accounting_date>=_period.starts_on),0) movement_credit,
       sum(l.debit-l.credit) closing
     from headers h join public.onexa_journal_lines l on l.journal_id=h.id and l.tenant_id=_tenant
-    group by l.account_code
+    join public.chart_of_accounts a on a.tenant_id=_tenant and a.code=l.account_code and a.account_type='detail'
+    group by l.account_code,a.category
   )
   select jsonb_build_object(
     'source','B4_GL','legal_entity_id',_legal_entity_id,'period_code',_period_code,
@@ -93,7 +98,7 @@ begin
     'period_status',_period.status,'journal_count',(select count(*) from headers),
     'invalid_journal_count',(select count(*) from invalid),
     'accounts',coalesce((select jsonb_agg(jsonb_build_object(
-      'account_code',account_code,'opening',opening::text,
+      'account_code',account_code,'category',category,'opening',opening::text,
       'movement_debit',movement_debit::text,'movement_credit',movement_credit::text,
       'closing',closing::text) order by account_code) from accounts),'[]'::jsonb),
     'opening_net',coalesce((select sum(opening) from accounts),0)::text,
