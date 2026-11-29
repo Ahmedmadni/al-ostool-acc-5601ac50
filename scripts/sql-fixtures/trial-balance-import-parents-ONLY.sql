@@ -4,6 +4,8 @@ do $$ begin
    raise exception 'TB_IMPORT_DISPOSABLE_ONLY';
  end if;
 end $$;
+-- Real COA id is a referenced unique key; synthetic B4 parent uses tenant/code PK.
+alter table public.chart_of_accounts add unique (id);
 alter table public.chart_of_accounts add column name_ar text not null default 'Synthetic account';
 create table public.trial_balance_entries(
  id uuid primary key default gen_random_uuid(),tenant_id text not null,period text not null,
