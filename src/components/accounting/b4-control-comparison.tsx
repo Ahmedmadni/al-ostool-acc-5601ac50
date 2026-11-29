@@ -24,12 +24,13 @@ export function B4ControlComparison({principal,report}:{principal:string;report:
  const [reference,setReference]=useState("");
  const [confirmed,setConfirmed]=useState(false);
  const [error,setError]=useState("");
- const [comparison,setComparison]=useState<ReturnType<typeof compareControlBalance>|null>(null);
+ const [comparison,setComparison]=useState<{key:string;value:ReturnType<typeof compareControlBalance>}|null>(null);
  const controls=resolveControlAccounts(mappings.data??[],report.accounts);
  const selected=controls.find(c=>c.role===role);
  const ready=mappings.isSuccess&&!mappings.isFetching&&!mappings.isError&&selected?.closing!=null;
  const reset=()=>{setComparison(null);setError("");};
- const result=ready?comparison:null;
+ const comparisonKey=JSON.stringify([selected?.role,selected?.accountCode,selected?.closing,amount,reference,confirmed]);
+ const result=ready&&comparison?.key===comparisonKey?comparison.value:null;
  return <section className="border rounded-lg p-4 space-y-3" aria-label="مقارنة الأرصدة الرقابية">
    <h3 className="font-bold">مقارنة الأرصدة الرقابية</h3>
    <p className="text-xs text-muted-foreground">مقارنة يدوية لحساب GL المربوط فقط، وليس مطابقة لجميع البنوك أو الأستاذ المساعد. الرصيد الخارجي لا يُحفظ ولا يُستورد تلقائيًا. تعتمد النتيجة على صحة المستند ونطاقه.</p>
@@ -46,7 +47,7 @@ export function B4ControlComparison({principal,report}:{principal:string;report:
        <label className="block text-sm">مرجع المستند الخارجي<Input value={reference} onChange={e=>{setReference(e.target.value);reset();}} placeholder="رقم كشف أو تقرير"/></label>
        <label className="flex gap-2 items-start text-sm"><input type="checkbox" checked={confirmed} onChange={e=>{setConfirmed(e.target.checked);reset();}}/>أؤكد أن الرصيد يخص الكيان والحساب والعملة وتاريخ نهاية الفترة المحددة أعلاه.</label>
        <div className="flex gap-2 flex-wrap">
-         <Button disabled={!confirmed||!reference.trim()||!amount.trim()} onClick={()=>{try{setComparison(compareControlBalance(selected.role,selected.closing!,amount,reference,confirmed));setError("");}catch(e){setComparison(null);setError(e instanceof Error?e.message:"تعذرت المقارنة");}}}>احسب الفرق</Button>
+         <Button disabled={!confirmed||!reference.trim()||!amount.trim()} onClick={()=>{try{setComparison({key:comparisonKey,value:compareControlBalance(selected.role,selected.closing!,amount,reference,confirmed)});setError("");}catch(e){setComparison(null);setError(e instanceof Error?e.message:"تعذرت المقارنة");}}}>احسب الفرق</Button>
          <Button variant="outline" disabled={!result} onClick={()=>{if(result)exportToExcel([{الكيان:report.legal_entity_id,الفترة:report.period_code,حتى:report.ends_on,العملة:report.currency,الحساب:selected.accountCode,المرجع:reference,الأستاذ:result.ledger,الخارجي:result.external,الفرق:result.difference,الحالة:"مقارنة يدوية غير معتمدة"}],"B4-control-comparison-"+report.period_code);}}>تصدير المقارنة</Button>
        </div>
        {error&&<p role="alert" className="text-destructive text-sm">{error}</p>}
