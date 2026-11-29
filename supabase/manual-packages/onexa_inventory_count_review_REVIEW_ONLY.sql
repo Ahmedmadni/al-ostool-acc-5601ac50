@@ -112,4 +112,23 @@ revoke all on function public.onexa_submit_inventory_count_review(uuid,uuid,uuid
 grant execute on function public.onexa_submit_inventory_count_review(uuid,uuid,uuid,uuid,text,text,timestamptz,text,text,text,timestamptz) to authenticated;
 revoke all on function public.onexa_decide_inventory_count_review(uuid,text,text) from public,anon,authenticated;
 grant execute on function public.onexa_decide_inventory_count_review(uuid,text,text) to authenticated;
+-- Capability hints for the UI only; mutation RPCs independently recheck.
+create or replace function public.onexa_inventory_count_review_permissions()
+returns jsonb language sql stable security invoker set search_path=pg_catalog,public
+as $permissions$
+ with allowed as (
+ select auth.uid() is not null and nullif(onexa_private.claim_tenant_id(),'') is not null
+ and onexa_private.is_active_member(auth.uid()) is true
+ and onexa_private.has_module_action(auth.uid(),'inventory','read') is true
+ and onexa_private.has_module_action(auth.uid(),'finance','read') is true
+ and onexa_private.has_module_action(auth.uid(),'sales','read') is true
+ and onexa_private.has_module_action(auth.uid(),'procurement','read') is true as can_read
+ )
+ select jsonb_build_object('read',can_read,
+ 'submit',can_read and onexa_private.has_module_action(auth.uid(),'inventory','create') is true,
+ 'decide',can_read and onexa_private.has_module_action(auth.uid(),'finance','approve') is true)
+ from allowed;
+$permissions$;
+revoke all on function public.onexa_inventory_count_review_permissions() from public,anon,authenticated;
+grant execute on function public.onexa_inventory_count_review_permissions() to authenticated;
 commit;

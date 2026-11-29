@@ -1,5 +1,7 @@
 import {useState} from "react";
 import {useMutation,useQuery} from "@tanstack/react-query";
+import {ONEXA_INVENTORY_COUNT_REVIEW_ENABLED} from "@/lib/runtime-flags";
+import {InventoryCountReviewPanel} from "@/components/inventory/inventory-count-review-panel";
 import {useAuth} from "@/hooks/use-auth";
 import {supabase} from "@/integrations/supabase/client";
 import {Card} from "@/components/ui/card";
@@ -14,9 +16,9 @@ type Setup={entities:Entity[];branches:Branch[];warehouses:Master[];items:Master
 const db=supabase as any;
 export function InventoryCountPreviewPanel(){
  const {user}=useAuth();const tenant=String(user?.app_metadata?.tenant_id??"");
- return user&&tenant?<CountPanel key={user.id+":"+tenant} principal={user.id+":"+tenant}/>:null;
+ return user&&tenant?<CountPanel key={user.id+":"+tenant} principal={user.id+":"+tenant} tenant={tenant} userId={user.id}/>:null;
 }
-function CountPanel({principal}:{principal:string}){
+function CountPanel({principal,tenant,userId}:{principal:string;tenant:string;userId:string}){
  const [scope,setScope]=useState<CountScope>({legal_entity_id:"",branch_id:"",warehouse_id:"",item_id:"",currency:"SAR"});
  const setup=useQuery({queryKey:["inventory-count-setup",principal],retry:false,staleTime:0,gcTime:0,
  queryFn:async():Promise<Setup>=>{
@@ -44,10 +46,10 @@ function CountPanel({principal}:{principal:string}){
    {select("الصنف",scope.item_id,setup.data.items,v=>setScope(s=>({...s,item_id:v})))}
    <label className="text-sm">العملة<Input value={scope.currency} maxLength={3} onChange={e=>setScope(s=>({...s,currency:e.target.value.toUpperCase()}))}/></label>
   </div>}
-  {valid&&<Comparison key={JSON.stringify(scope)} scope={scope}/>}
+  {valid&&<Comparison key={JSON.stringify(scope)} scope={scope} principal={principal} tenant={tenant} userId={userId}/>}
  </Card>;
 }
-function Comparison({scope}:{scope:CountScope}){
+function Comparison({scope,principal,tenant,userId}:{scope:CountScope;principal:string;tenant:string;userId:string}){
  const [snapshot,setSnapshot]=useState<CountSnapshot|null>(null);
  const [count,setCount]=useState("");const [date,setDate]=useState("");const [reference,setReference]=useState("");
  const [confirmed,setConfirmed]=useState(false);const [result,setResult]=useState<CountPreview|null>(null);
@@ -92,5 +94,6 @@ function Comparison({scope}:{scope:CountScope}){
     <p className="text-muted-foreground">نتيجة لحظة الفحص فقط؛ لا تُثبت صحة الجرد أو الافتتاح ولا تُجيز التسوية.</p>
    </div>}
   </>}
+  {ONEXA_INVENTORY_COUNT_REVIEW_ENABLED&&<InventoryCountReviewPanel scope={scope} principal={principal} tenant={tenant} userId={userId} preview={output}/>}
  </div>;
 }
