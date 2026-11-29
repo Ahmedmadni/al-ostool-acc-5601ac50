@@ -194,6 +194,107 @@ values('a0000000-0000-4000-8000-000000000033','tenant-smoke-A',
  'a0000000-0000-4000-8000-000000000021','awaiting_post',
  'a0000000-0000-4000-8000-000000000032',1);
 
+-- Direct privileged update attempts exercise the actual Gate64 trigger,
+-- independently of the Gate42 RPC's own authorization and posting logic.
+do $gate64_receipt_guard$
+declare
+  d constant uuid := 'a0000000-0000-4000-8000-000000000021';
+  e constant uuid := 'a0000000-0000-4000-8000-000000000001';
+  actor constant uuid := 'a0000000-0000-4000-8000-000000000015';
+  j constant uuid := 'a0000000-0000-4000-8000-000000000098';
+  wrong_journal uuid;
+begin
+  perform set_config('test.tenant_id','tenant-smoke-A',true);
+  perform set_config('test.user_id',actor::text,true);
+  begin
+    update public.onexa_business_documents set status='posted',
+      posted_journal_id=j, posted_by=actor where id=d;
+    raise exception 'SMOKE_G64_MISSING_JOURNAL_ACCEPTED';
+  exception when others then
+    if sqlerrm <> 'ONEXA_GOVERNED_POSTING_RECEIPT_INVALID' then raise; end if;
+  end;
+  begin
+    -- Use the fixture B4 posting RPC rather than inserting ledger rows.
+    wrong_journal := public.onexa_post_journal(
+      e,'project_cost',d::text,2,'approved','{}'::jsonb,current_date,
+      to_char(current_date,'YYYY-MM'),'SAR','Wrong revision negative test',
+      jsonb_build_array(
+        jsonb_build_object('account_code','5200','debit',125,'credit',0),
+        jsonb_build_object('account_code','2100','debit',0,'credit',125)
+      )
+    );
+    update public.onexa_business_documents set status='posted',
+      posted_journal_id=wrong_journal, posted_by=actor where id=d;
+    raise exception 'SMOKE_G64_WRONG_JOURNAL_REVISION_ACCEPTED';
+  exception when others then
+    if sqlerrm <> 'ONEXA_GOVERNED_POSTING_RECEIPT_INVALID' then raise; end if;
+  end;
+  begin
+    delete from public.fixture_module_grants
+      where tenant_id='tenant-smoke-A' and user_id=actor
+        and module_key='projects' and action='post';
+    if public.onexa_can_post_business_document(d) is not false then
+      raise exception 'SMOKE_G64_CAN_POST_WITHOUT_PERMISSION';
+    end if;
+    update public.onexa_business_documents set status='posted',
+      posted_journal_id=j, posted_by=actor where id=d;
+    raise exception 'SMOKE_G64_DIRECT_POST_WITHOUT_PERMISSION';
+  exception when others then
+    if sqlerrm <> 'ONEXA_GOVERNED_POST_NOT_AUTHORIZED' then raise; end if;
+  end;
+  if not exists (select 1 from public.onexa_business_documents
+      where id=d and status='approved' and posted_journal_id is null)
+    or exists (select 1 from public.onexa_journal_headers where source_document_id=d::text)
+    or not exists (select 1 from public.onexa_approval_instances
+      where document_id=d and status='awaiting_post') then
+    raise exception 'SMOKE_G64_DENIED_DIRECT_POST_CHANGED_STATE';
+  end if;
+end;
+$gate64_receipt_guard$;
+
+-- A stale/conflicting posting decision must never be silently accepted
+-- by ON CONFLICT DO NOTHING or a different actor's unique key.
+do $gate64_decision_guard$
+declare
+  d constant uuid := 'a0000000-0000-4000-8000-000000000021';
+  i constant uuid := 'a0000000-0000-4000-8000-000000000033';
+  s constant uuid := 'a0000000-0000-4000-8000-000000000032';
+  actor constant uuid := 'a0000000-0000-4000-8000-000000000015';
+  previous_actor uuid;
+begin
+  perform set_config('test.tenant_id','tenant-smoke-A',true);
+  perform set_config('test.user_id',actor::text,true);
+  foreach previous_actor in array array[actor,'a0000000-0000-4000-8000-000000000012'::uuid] loop
+    begin
+      insert into public.onexa_approval_decisions
+        (tenant_id,instance_id,document_id,step_id,step_order,step_snapshot,actor_user_id,decision,reason)
+      values ('tenant-smoke-A',i,d,s,1,'{}'::jsonb,previous_actor,'posted','journal:stale');
+      if public.onexa_can_post_business_document(d) is not false then
+        raise exception 'SMOKE_G64_CAN_POST_WITH_CONFLICTING_DECISION';
+      end if;
+      begin
+        perform public.onexa_post_project_cost(d,to_char(current_date,'YYYY-MM'));
+        raise exception 'SMOKE_G64_CONFLICTING_POST_DECISION_ACCEPTED';
+      exception when others then
+        if sqlerrm <> 'ONEXA_APPROVAL_POST_DECISION_CONFLICT' then raise; end if;
+      end;
+      if (select count(*) from public.onexa_approval_decisions where instance_id=i
+          and decision='posted' and actor_user_id=previous_actor and reason='journal:stale')<>1
+        or exists (select 1 from public.onexa_journal_headers where source_document_id=d::text)
+        or exists (select 1 from public.onexa_project_cost_postings where document_id=d)
+        or not exists (select 1 from public.onexa_approval_instances where id=i and status='awaiting_post')
+        or not exists (select 1 from public.onexa_business_documents where id=d
+          and status='approved' and posted_journal_id is null) then
+        raise exception 'SMOKE_G64_CONFLICTING_DECISION_CHANGED_STATE';
+      end if;
+      raise exception 'SMOKE_G64_DECISION_TEST_ROLLBACK';
+    exception when others then
+      if sqlerrm <> 'SMOKE_G64_DECISION_TEST_ROLLBACK' then raise; end if;
+    end;
+  end loop;
+end;
+$gate64_decision_guard$;
+
 set local role authenticated;
 do $real_gate42_post$
 declare
