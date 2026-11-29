@@ -1,0 +1,63 @@
+-- Actual Gate65 and strict B4; synthetic inventory/approval parents only.
+begin;
+do $test$
+declare
+ e constant uuid:='a0000000-0000-4000-8000-000000000001';
+ b constant uuid:='a0000000-0000-4000-8000-000000000002';
+ item constant uuid:='a0000000-0000-4000-8000-000000009071';
+ wh constant uuid:='a0000000-0000-4000-8000-000000009072';
+ rec constant uuid:='a0000000-0000-4000-8000-000000009073';
+ iss constant uuid:='a0000000-0000-4000-8000-000000009074';
+ maker constant uuid:='a0000000-0000-4000-8000-000000000011';
+ reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
+ j uuid; k uuid;
+begin
+ if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
+ perform set_config('test.tenant_id','tenant-smoke-A',true);
+ perform set_config('test.user_id',reviewer::text,true);
+ insert into public.inventory_items(id,tenant_id) values(item,'tenant-smoke-A');
+ insert into public.inventory_warehouses(id,tenant_id) values(wh,'tenant-smoke-A');
+ insert into public.chart_of_accounts(tenant_id,code,category,account_type)
+ values('tenant-smoke-A','G65-STOCK','assets','detail'),('tenant-smoke-A','G65-GRNI','liabilities','detail'),('tenant-smoke-A','G65-COST','cost_of_revenue','detail');
+ insert into public.onexa_account_role_mappings(tenant_id,legal_entity_id,account_role,account_code)
+ values('tenant-smoke-A',e,'inventory','G65-STOCK'),('tenant-smoke-A',e,'goods_received_not_invoiced','G65-GRNI'),
+ ('tenant-smoke-A',e,'project_cost_cogs_or_expense','G65-COST')
+ on conflict(tenant_id,legal_entity_id,account_role) do update set account_code=excluded.account_code,is_active=true;
+ insert into public.onexa_business_documents(id,tenant_id,legal_entity_id,branch_id,document_type,module_key,status,currency,accounting_date,gross_total,subtotal,created_by,dimensions)
+ values(rec,'tenant-smoke-A',e,b,'inventory_receipt','inventory','approved','SAR','2026-11-10',100,100,maker,'{}'),
+       (iss,'tenant-smoke-A',e,b,'inventory_issue','inventory','approved','SAR','2026-11-11',20,20,maker,'{"costCenter":"SYNTH"}');
+ insert into public.onexa_business_document_lines(tenant_id,document_id,item_id,warehouse_id,quantity,unit_price,tax_amount,net_amount,gross_amount)
+ values('tenant-smoke-A',rec,item,wh,10,10,0,100,100),('tenant-smoke-A',iss,item,wh,4,5,0,20,20);
+ j:=public.onexa_post_inventory_document(rec,'2026-11');
+ k:=public.onexa_post_inventory_document(iss,'2026-11');
+ if not exists(select 1 from public.onexa_inventory_balances s where s.item_id=item and s.quantity_on_hand=6 and s.inventory_value=60)
+ or not exists(select 1 from public.onexa_inventory_document_reconciliation where document_id=iss and posted_inventory_value=40 and reconciliation_status='reconciled')
+ or public.onexa_post_inventory_document(iss,'2026-11') is distinct from k then
+  raise exception 'G65_WEIGHTED_AVERAGE_OR_REPLAY_FAILED'; end if;
+ begin
+  update public.onexa_inventory_movements set quantity_delta=-3 where source_document_id=iss;
+  if not exists(select 1 from public.onexa_inventory_document_reconciliation where document_id=iss and reconciliation_status='movement_line_mismatch') then
+   raise exception 'G65_QUANTITY_MISMATCH_ACCEPTED'; end if;
+  begin
+   perform public.onexa_post_inventory_document(iss,'2026-11');
+   raise exception 'G65_CORRUPT_RETRY_ACCEPTED';
+  exception when others then if sqlerrm<>'ONEXA_INVENTORY_RECEIPT_INVALID' then raise; end if; end;
+  raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ begin
+  update public.onexa_journal_lines set account_code='G65-STOCK' where journal_id=k and line_number=1;
+  if not exists(select 1 from public.onexa_inventory_document_reconciliation where document_id=iss and reconciliation_status='journal_line_mismatch') then
+   raise exception 'G65_BALANCED_WRONG_ACCOUNT_ACCEPTED'; end if;
+  raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ begin
+  perform public.onexa_reverse_journal(j,'2026-11-12','2026-11','synthetic reversal');
+  raise exception 'G65_GL_ONLY_REVERSAL_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_INVENTORY_STOCK_COMPENSATION_REQUIRED' then raise; end if; end;
+ perform set_config('test.tenant_id','tenant-smoke-B',true);
+ perform set_config('test.user_id','b0000000-0000-4000-8000-000000000011',true);
+ if exists(select 1 from public.onexa_inventory_document_reconciliation where document_id in(rec,iss)) then
+  raise exception 'G65_FOREIGN_DOCUMENT_VISIBLE'; end if;
+end;
+$test$;
+rollback;

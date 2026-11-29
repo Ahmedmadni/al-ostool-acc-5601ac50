@@ -70,3 +70,5 @@ assert.match(queue, /postOnexaInventoryDocument/);
 assert.match(receipts, /OnexaInventoryDocumentPanel kind="receipt"/);
 assert.match(issues, /OnexaInventoryDocumentPanel kind="issue"/);
 console.log("Gate 65 inventory posting checks passed");
+
+for(const marker of ["movement_line_mismatch","journal_line_mismatch","registry_mismatch","historical_mapping_unverified","ONEXA_INVENTORY_RECEIPT_INVALID"]) assert.ok(sql.includes(marker), "Missing exact inventory receipt control: "+marker);
