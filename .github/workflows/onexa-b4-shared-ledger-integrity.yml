@@ -108,3 +108,9 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate37_payroll_gl_posting.sql
       - name: Verify real Gate37/B4 paid payroll, tenancy, exact cost and historical retry
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate37-real-b4-payroll-integration-smoke.sql
+      - name: Prepare synthetic imported trial balance parents
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/trial-balance-import-parents-ONLY.sql
+      - name: Compile reviewed atomic trial balance replacement candidate
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/trial_balance_atomic_import_REVIEW_ONLY.sql
+      - name: Verify exact import, rollback on failed insert and tenant isolation
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/trial-balance-atomic-import-smoke.sql
