@@ -11,6 +11,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ArrowRight, FileSpreadsheet, Printer } from "lucide-react";
 import { fmtSAR } from "@/lib/format";
 import { exportToExcel } from "@/lib/export";
+import { ONEXA_INVENTORY_COUNT_PREVIEW_ENABLED } from "@/lib/runtime-flags";
+import { InventoryCountPreviewPanel } from "@/components/inventory/inventory-count-preview-panel";
 
 export const Route = createFileRoute("/_authenticated/warehouses/stock")({ component: StockPage });
 
@@ -62,6 +64,7 @@ function StockPage() {
         </div>
       } />
 
+      {ONEXA_INVENTORY_COUNT_PREVIEW_ENABLED && <InventoryCountPreviewPanel/>}
       <div className="flex items-center gap-3">
         <Select value={warehouseFilter} onValueChange={setWarehouseFilter}>
           <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>

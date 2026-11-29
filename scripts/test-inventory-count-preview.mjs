@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import ts from "typescript";
+const out=ts.transpileModule(readFileSync("src/lib/inventory/inventory-count-preview.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {validateCountSnapshot,validateCountPreview,countQuantityValid}=await import("data:text/javascript;base64,"+Buffer.from(out).toString("base64"));
+const scope={legal_entity_id:"e",branch_id:"b",warehouse_id:"w",item_id:"i",currency:"SAR"};
+const at="2026-11-29T10:00:00+00:00";
+const snapshot={...scope,source:"MANUAL_COUNT_SNAPSHOT",recorded_quantity:"6.000000",recorded_value:"60.0000",balance_updated_at:at,snapshot_at:at,opening_balance_certified:false,physical_count_certified:false,adjustment_authorized:false};
+assert.equal(validateCountSnapshot(snapshot,scope),snapshot);
+const result={...snapshot,source:"MANUAL_COUNT_PREVIEW",counted_at:at,reference:"R1",counted_quantity:"5.000000",quantity_difference:"-1.000000",difference_kind:"shortage",estimated_shortage_value:"10.0000",excess_valuation_required:false};
+assert.equal(validateCountPreview(result,snapshot,"5",at,"R1"),result);
+for(const bad of [{...result,adjustment_authorized:true},{...result,item_id:"other"},{...result,quantity_difference:"-2"},{...result,estimated_shortage_value:"9.9999"},{...result,balance_updated_at:"2026-11-29T10:00:01+00:00"}])assert.throws(()=>validateCountPreview(bad,snapshot,"5",at,"R1"));
+assert.equal(validateCountPreview({...result,counted_quantity:"7",quantity_difference:"1",difference_kind:"excess",estimated_shortage_value:null,excess_valuation_required:true},snapshot,"7",at,"R1").difference_kind,"excess");
+assert.equal(countQuantityValid("0"),true);assert.equal(countQuantityValid("0.0000001"),false);assert.equal(countQuantityValid("-1"),false);
+assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_COUNT_PREVIEW=""'));
+console.log("Inventory count preview exact scope, variance, valuation and non-authorization verified");

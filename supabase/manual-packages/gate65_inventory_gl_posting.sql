@@ -108,7 +108,11 @@ select document.id as document_id, document.tenant_id, document.legal_entity_id,
     when document.posted_journal_id is null or run.journal_id is null then 'journal_missing'
     when document.posted_journal_id <> run.journal_id then 'journal_mismatch'
     when journal.id is null then 'journal_reversed_or_missing'
-    when journal.source_document_type is distinct from document.document_type
+    when run.document_type is distinct from document.document_type
+      or run.source_revision is distinct from document.revision
+      or journal.source_revision is distinct from document.revision
+      or journal.accounting_date is distinct from document.accounting_date
+      or journal.source_document_type is distinct from document.document_type
       or journal.source_document_id is distinct from document.id::text
       or journal.total_debit is distinct from run.inventory_value
       or journal.total_credit is distinct from run.inventory_value
@@ -119,7 +123,58 @@ select document.id as document_id, document.tenant_id, document.legal_entity_id,
       or coalesce(movement.missing_journal_count,0) <> 0
       or movement.movement_journal_id is distinct from run.journal_id
       then 'movement_journal_mismatch'
-    when abs(coalesce(run.inventory_value,0)-coalesce(movement.movement_value,0)) > 0.01 then 'inventory_value_mismatch'
+    when run.movement_count is distinct from movement.movement_count
+      or run.inventory_value is distinct from movement.movement_value then 'inventory_value_mismatch'
+    when not exists (select 1 from public.onexa_posting_registry r
+      where r.journal_id=journal.id and r.tenant_id=document.tenant_id
+        and r.legal_entity_id=document.legal_entity_id and r.source_document_type=document.document_type
+        and r.source_document_id=document.id::text and r.source_revision=document.revision
+        and r.idempotency_key=concat_ws(':','onexa-posting-v1',document.tenant_id,document.legal_entity_id::text,
+          document.document_type,document.id::text,document.revision::text))
+      then 'registry_mismatch'
+    when nullif(journal.source_snapshot->>'inventory_account_code','') is null
+      or nullif(journal.source_snapshot->>'offset_account_code','') is null
+      then 'historical_mapping_unverified'
+    when journal.source_snapshot->>'inventory_account_code'=journal.source_snapshot->>'offset_account_code'
+      or journal.source_snapshot->'inventory_value' is distinct from to_jsonb(run.inventory_value)
+      or journal.source_snapshot->'movement_count' is distinct from to_jsonb(run.movement_count)
+      then 'journal_snapshot_mismatch'
+    when (select count(*) from public.onexa_inventory_movements m where m.source_document_id=document.id)<>run.movement_count
+      or exists (
+        select 1 from public.onexa_business_document_lines l
+        where l.document_id=document.id and (
+          l.tenant_id is distinct from document.tenant_id
+          or (select count(*) from public.onexa_inventory_movements m
+            where m.source_document_id=document.id and m.source_document_line_id=l.id
+              and m.tenant_id=document.tenant_id and m.legal_entity_id=document.legal_entity_id
+              and m.branch_id=document.branch_id and m.item_id=l.item_id and m.warehouse_id=l.warehouse_id
+              and m.valuation_currency=document.currency and m.source_revision=document.revision
+              and m.journal_id=journal.id
+              and m.unit_cost=round(abs(m.value_delta)/nullif(l.quantity,0),6)
+              and ((document.document_type='inventory_receipt' and m.movement_type='receipt'
+                and m.quantity_delta=l.quantity and m.value_delta=round(l.quantity*l.unit_price,4))
+                or (document.document_type='inventory_issue' and m.movement_type='adjustment_out'
+                and m.quantity_delta=-l.quantity and m.value_delta<0)))<>1
+        )
+      ) then 'movement_line_mismatch'
+    when (select count(*) from public.onexa_journal_lines gl where gl.journal_id=journal.id)<>2*run.movement_count
+      or exists (
+        select 1 from (
+          select l.*,row_number() over(order by l.warehouse_id,l.item_id,l.line_number) seq
+          from public.onexa_business_document_lines l where l.document_id=document.id
+        ) l
+        join public.onexa_inventory_movements m on m.source_document_id=document.id and m.source_document_line_id=l.id
+        cross join lateral (values
+          (2*l.seq-1,case when document.document_type='inventory_receipt' then journal.source_snapshot->>'inventory_account_code' else journal.source_snapshot->>'offset_account_code' end,abs(m.value_delta),0::numeric),
+          (2*l.seq,case when document.document_type='inventory_receipt' then journal.source_snapshot->>'offset_account_code' else journal.source_snapshot->>'inventory_account_code' end,0::numeric,abs(m.value_delta))
+        ) x(line_number,account_code,debit,credit)
+        where not exists(select 1 from public.onexa_journal_lines gl where gl.journal_id=journal.id
+          and gl.tenant_id=document.tenant_id and gl.line_number=x.line_number
+          and gl.account_code=x.account_code and gl.debit=x.debit and gl.credit=x.credit
+          and gl.dimensions=(coalesce(document.dimensions,'{}'::jsonb)||coalesce(l.dimensions,'{}'::jsonb)
+            ||jsonb_build_object('legalEntity',document.legal_entity_id,'branch',document.branch_id,
+              'warehouse',l.warehouse_id,'item',l.item_id)))
+      ) then 'journal_line_mismatch'
     else 'reconciled'
   end as reconciliation_status
 from public.onexa_business_documents document
@@ -135,7 +190,10 @@ left join movement_totals movement
   and movement.legal_entity_id=document.legal_entity_id
 left join expected_lines expected
   on expected.document_id=document.id and expected.tenant_id=document.tenant_id
-where document.document_type in ('inventory_receipt','inventory_issue');
+where document.document_type in ('inventory_receipt','inventory_issue') and document.module_key='inventory'
+  and document.tenant_id=onexa_private.claim_tenant_id() and auth.uid() is not null
+  and onexa_private.is_active_member(auth.uid()) is true
+  and onexa_private.has_module_action(auth.uid(),'inventory','read') is true;
 
 create or replace view public.onexa_inventory_posting_configuration_gaps
 with (security_invoker = true)
@@ -192,10 +250,12 @@ begin
   if _actor is null or nullif(_tenant,'') is null then
     raise exception 'ONEXA_AUTHENTICATED_TENANT_REQUIRED';
   end if;
-  if not onexa_private.has_module_action(_actor,'inventory','post') then
+  if onexa_private.has_module_action(_actor,'inventory','post') is not true
+    or onexa_private.has_module_action(_actor,'inventory','read') is not true
+    or onexa_private.is_active_member(_actor) is not true then
     raise exception 'ONEXA_INVENTORY_POST_NOT_AUTHORIZED';
   end if;
-  if nullif(btrim(_period_code),'') is null or btrim(_period_code) !~ '^\\d{4}-\\d{2}$' then
+  if nullif(btrim(_period_code),'') is null or btrim(_period_code) !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then
     raise exception 'ONEXA_FISCAL_PERIOD_REQUIRED';
   end if;
 
@@ -215,6 +275,14 @@ begin
           and journal.legal_entity_id=_document.legal_entity_id
           and journal.state='posted' and journal.reversal_journal_id is null;
       if not found then raise exception 'ONEXA_INVENTORY_JOURNAL_REVERSED_OR_MISSING'; end if;
+      if not exists(select 1 from public.onexa_inventory_document_reconciliation r
+        where r.document_id=_document.id and r.tenant_id=_tenant and r.reconciliation_status='reconciled')
+        or not exists(select 1 from public.onexa_journal_headers h join public.onexa_fiscal_periods p on p.id=h.fiscal_period_id
+          where h.id=_document.posted_journal_id and p.tenant_id=_tenant
+            and p.legal_entity_id=_document.legal_entity_id and p.period_code=btrim(_period_code)
+            and h.accounting_date between p.starts_on and p.ends_on) then
+        raise exception 'ONEXA_INVENTORY_RECEIPT_INVALID';
+      end if;
       return _document.posted_journal_id;
     end if;
     raise exception 'ONEXA_INVENTORY_POSTING_RETRY_STATE_INVALID';
@@ -236,8 +304,9 @@ begin
   if exists (
     select 1 from public.onexa_business_document_lines
     where document_id=_document.id
-      and (item_id is null or warehouse_id is null or quantity<=0
-        or tax_amount<>0 or discount_amount<>0)
+      and (tenant_id is distinct from _tenant or item_id is null or warehouse_id is null
+        or quantity is null or quantity<=0 or unit_price is null or net_amount is null or gross_amount is null
+        or tax_amount is distinct from 0::numeric or discount_amount is distinct from 0::numeric)
   ) then raise exception 'ONEXA_INVENTORY_LINE_INVALID'; end if;
   if exists (
     select 1 from public.onexa_business_document_lines line
@@ -360,7 +429,8 @@ begin
     _document.legal_entity_id,_document.document_type,_document.id::text,_document.revision,
     'approved',coalesce(_document.source_snapshot,'{}'::jsonb)||jsonb_build_object(
       'document_number',_document.document_number,'inventory_value',_total_value,
-      'movement_count',_movement_count,'posting_contract_version','inventory-v1'),
+      'movement_count',_movement_count,'inventory_account_code',_inventory_account,
+      'offset_account_code',_offset_account,'posting_contract_version','inventory-v1'),
     _document.accounting_date,btrim(_period_code),_document.currency,
     coalesce(_document.memo,case when _document.document_type='inventory_receipt'
       then 'Inventory receipt ' else 'Inventory issue ' end||_document.document_number),_journal_lines
@@ -382,6 +452,10 @@ begin
     posted_journal_id=_journal,posting_error=null
   where id=_document.id and tenant_id=_tenant and status='approved';
   if not found then raise exception 'ONEXA_DOCUMENT_POST_STATUS_UPDATE_FAILED'; end if;
+  if not exists(select 1 from public.onexa_inventory_document_reconciliation r
+    where r.document_id=_document.id and r.tenant_id=_tenant and r.reconciliation_status='reconciled') then
+    raise exception 'ONEXA_INVENTORY_RECEIPT_INVALID';
+  end if;
   insert into public.onexa_business_document_events
     (tenant_id,document_id,event_type,from_status,to_status,actor_id,event_data)
   values (_tenant,_document.id,'posting_completed','approved','posted',_actor,
@@ -393,6 +467,7 @@ $$;
 
 revoke all on public.onexa_inventory_posting_runs from anon,authenticated;
 grant select on public.onexa_inventory_posting_runs to authenticated;
+revoke all on public.onexa_inventory_document_reconciliation from public,anon,authenticated;
 grant select on public.onexa_inventory_document_reconciliation,
   public.onexa_inventory_posting_configuration_gaps to authenticated;
 -- Close the legacy bypass once Gate 65 is deliberately rolled out. Masters
