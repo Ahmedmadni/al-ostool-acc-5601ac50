@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 30 source-only: persist server-calculated count evidence, one immutable review decision by a different authorized finance user, stale balance recheck and unique scoped reference. Review status is NOT Gate63 approval, valuation acceptance, physical certification or adjustment authorization. No direct authenticated writes, stock/GL mutations or UI activation. Synthetic tests; actual membership/module/entity scopes and accounting approval integration require restored Staging.
+
 - [ ] November 29 Phase 29 count UI: separate default-off read-only panel on stock page, explicit entity/branch/warehouse/item/currency, exact decimal snapshot RPC and scoped response validation, count reference/time, shortage estimate and excess valuation hold, Excel preview export. Does not mix legacy FIFO, persist count, approve or post. CI and restored Staging pending.
 
 - [ ] November 29 Phase 29 count preview: security-invoker read-only manual count comparison requires same entity/branch/warehouse/item/currency, reference, count timestamp and unchanged observed stock quantity/value/timestamp; rejects unavailable or unverified recorded history. Exact quantity difference and estimated shortage carrying value; excess requires independent valuation. Never certifies physical count or posts an adjustment. Synthetic tests and Staging pending.

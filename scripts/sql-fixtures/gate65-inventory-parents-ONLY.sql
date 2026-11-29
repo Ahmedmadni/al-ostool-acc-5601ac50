@@ -80,3 +80,9 @@ grant select on public.onexa_inventory_balances,public.onexa_inventory_movements
 insert into public.fixture_module_grants
 select m.tenant_id,m.user_id,'inventory',a.action from public.onexa_workspace_memberships m
 cross join(values('read'),('post')) a(action) on conflict do nothing;
+
+-- Synthetic permissions only; not production finance approval evidence.
+insert into public.fixture_module_grants
+select m.tenant_id,m.user_id,'inventory','create' from public.onexa_workspace_memberships m on conflict do nothing;
+insert into public.fixture_module_grants
+select m.tenant_id,m.user_id,'finance','approve' from public.onexa_workspace_memberships m on conflict do nothing;

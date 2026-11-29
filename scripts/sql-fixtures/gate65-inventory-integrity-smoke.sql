@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -63,6 +63,41 @@ begin
  exception when others then if sqlerrm<>'ONEXA_INVENTORY_COUNT_STALE_SNAPSHOT' then raise; end if; end;
  if not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60) then
    raise exception 'G65_COUNT_PREVIEW_MUTATED_BALANCE'; end if;
+ count_review_id:=public.onexa_submit_inventory_count_review(e,b,wh,item,'SAR','5',now(),'review-1','6','60',observed_at);
+ stale_review_id:=public.onexa_submit_inventory_count_review(e,b,wh,item,'SAR','7',now(),'review-2','6','60',observed_at);
+ begin
+  perform public.onexa_decide_inventory_count_review(count_review_id,'reviewed','self review');
+  raise exception 'G65_SELF_REVIEW_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_COUNT_REVIEW_SELF_REVIEW_FORBIDDEN' then raise; end if; end;
+ begin
+  perform public.onexa_submit_inventory_count_review(e,b,wh,item,'SAR','5',now(),'review-1','6','60',observed_at);
+  raise exception 'G65_DUPLICATE_REFERENCE_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_COUNT_REVIEW_REFERENCE_ALREADY_USED' then raise; end if; end;
+ perform set_config('test.user_id',maker::text,true);
+ perform public.onexa_decide_inventory_count_review(count_review_id,'reviewed','synthetic independent review');
+ if not exists(select 1 from public.onexa_inventory_count_reviews where id=count_review_id and status='reviewed'
+  and reviewed_by=maker and submitted_by=reviewer and evidence->'adjustment_authorized'='false'::jsonb) then
+  raise exception 'G65_REVIEW_EVIDENCE_INVALID'; end if;
+ begin
+  perform public.onexa_decide_inventory_count_review(count_review_id,'rejected','second decision');
+  raise exception 'G65_REPEAT_DECISION_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_COUNT_REVIEW_ALREADY_DECIDED' then raise; end if; end;
+ begin
+  update public.onexa_inventory_balances set updated_at=observed_at+interval '1 second' where item_id=item;
+  begin
+   perform public.onexa_decide_inventory_count_review(stale_review_id,'reviewed','stale');
+   raise exception 'G65_STALE_REVIEW_ALLOWED';
+  exception when others then if sqlerrm<>'ONEXA_INVENTORY_COUNT_STALE_SNAPSHOT' then raise; end if; end;
+  raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ perform public.onexa_decide_inventory_count_review(stale_review_id,'rejected','requires re-count');
+ if not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60) then
+  raise exception 'G65_REVIEW_MUTATED_STOCK'; end if;
+ if has_table_privilege('authenticated','public.onexa_inventory_count_reviews','INSERT')
+ or has_table_privilege('authenticated','public.onexa_inventory_count_reviews','UPDATE')
+ or has_table_privilege('authenticated','public.onexa_inventory_count_reviews','DELETE') then
+  raise exception 'G65_REVIEW_DIRECT_WRITE_EXPOSED'; end if;
+ perform set_config('test.user_id',reviewer::text,true);
  begin
   update public.onexa_inventory_balances set inventory_value=61 where item_id=item;
   if not exists(select 1 from public.onexa_inventory_stock_rollforward
