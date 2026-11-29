@@ -79,6 +79,22 @@ for (const marker of [
   "G37_REPLAY_ACCEPTED_MISSING_REGISTRY",
   "G37_REPLAY_ACCEPTED_WRONG_REGISTRY_KEY",
 ]) assert.ok(realB4Integration.includes(marker), "Registry integrity regression missing: "+marker);
+for (const marker of [
+  "where run.tenant_id = onexa_private.claim_tenant_id()",
+  "and entity.tenant_id = onexa_private.claim_tenant_id()",
+  "revoke all on table public.onexa_payroll_accounting_reconciliation from public, anon, authenticated",
+  "revoke all on table public.onexa_payroll_posting_configuration_gaps from public, anon, authenticated",
+]) assert.ok(sql.includes(marker), "Payroll view authorization missing: "+marker);
+for (const marker of [
+  "set local role authenticated",
+  "G37_AUTHORIZED_READER_CANNOT_RECONCILE",
+  "G37_AUTHENTICATED_FOREIGN_PAYROLL_EXPOSED",
+  "G37_CONFIGURATION_TENANT_FILTER_FAILED",
+  "G37_PAYROLL_READ_WITHOUT_MODULE_PERMISSION",
+  "G37_PAYROLL_POST_WITHOUT_MODULE_PERMISSION",
+  "G37_PAYROLL_READ_WITHOUT_TENANT",
+  "G37_UNSAFE_EFFECTIVE_ACL",
+]) assert.ok(realB4Integration.includes(marker), "Effective role regression missing: "+marker);
 assert.ok(!sql.includes("  payroll.*,"), "Do not reorder an existing view using payroll.* during CREATE OR REPLACE VIEW");
 for (const marker of [
   "G37_POSTED_JOURNAL_NOT_ACTUALLY_RECONCILED",
