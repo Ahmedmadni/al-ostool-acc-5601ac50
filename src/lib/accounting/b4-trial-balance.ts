@@ -1,5 +1,7 @@
 export type B4Scope = { legalEntityId: string; period: string; currency: string };
-export type B4Account = { account_code: string; opening: string; movement_debit: string; movement_credit: string; closing: string };
+export const B4_CATEGORIES = ["assets","liabilities","equity","revenue","cost_of_revenue","operating_expenses","other_income","other_expenses"] as const;
+export type B4Category = typeof B4_CATEGORIES[number];
+export type B4Account = { account_code: string; category: B4Category; opening: string; movement_debit: string; movement_credit: string; closing: string };
 export type B4TrialBalance = {
   source: "B4_GL"; legal_entity_id: string; period_code: string; currency: string;
   starts_on: string; ends_on: string; period_status: string; journal_count: number;
@@ -35,6 +37,7 @@ export function validateB4TrialBalance(raw: unknown, scope: B4Scope): B4TrialBal
   for (const rawAccount of r.accounts) {
     const a = object(rawAccount);
     if (typeof a.account_code !== "string" || !a.account_code.trim() || codes.has(a.account_code)) return invalid();
+    if (!B4_CATEGORIES.some(c => c===a.category)) return invalid();
     codes.add(a.account_code);
     const o=money(a.opening), d=money(a.movement_debit), c=money(a.movement_credit), b=money(a.closing);
     if (d<0n || c<0n || o+d-c!==b) return invalid();
@@ -45,4 +48,41 @@ export function validateB4TrialBalance(raw: unknown, scope: B4Scope): B4TrialBal
       debit!==money(r.movement_debit) || credit!==money(r.movement_credit) ||
       (r.journal_count===0 ? r.accounts.length!==0 : r.accounts.length===0)) return invalid();
   return r as unknown as B4TrialBalance;
+}
+
+function exact(units: bigint): string {
+  const negative=units<0n;
+  const absolute=negative?-units:units;
+  const fraction=(absolute%10000n).toString().padStart(4,"0").replace(/0+$/,"");
+  return (negative?"-":"")+(absolute/10000n).toString()+(fraction?"."+fraction:"");
+}
+
+/** GL movement preview only: period activity is not certified profit, since
+ * closing entries and migrated opening balances have not been separated.
+ * Never add current-period result to cumulative unclosed P&L again. */
+export function summarizeB4Movements(report: B4TrialBalance) {
+  const verified=validateB4TrialBalance(report,{legalEntityId:report.legal_entity_id,period:report.period_code,currency:report.currency});
+  if (!verified.journal_count) return null;
+  const debitSide=new Set<B4Category>(["assets","cost_of_revenue","operating_expenses","other_expenses"]);
+  const incomeCategories=new Set<B4Category>(["revenue","cost_of_revenue","operating_expenses","other_income","other_expenses"]);
+  const movement=Object.fromEntries(B4_CATEGORIES.map(c=>[c,0n])) as Record<B4Category,bigint>;
+  const closing=Object.fromEntries(B4_CATEGORIES.map(c=>[c,0n])) as Record<B4Category,bigint>;
+  for (const a of verified.accounts) {
+    const sign=debitSide.has(a.category)?1n:-1n;
+    movement[a.category]+=sign*(money(a.movement_debit)-money(a.movement_credit));
+    closing[a.category]+=sign*money(a.closing);
+  }
+  const net=(values:Record<B4Category,bigint>)=>
+    values.revenue-values.cost_of_revenue-values.operating_expenses+values.other_income-values.other_expenses;
+  const cumulativeResult=net(closing);
+  const difference=closing.assets-closing.liabilities-closing.equity-cumulativeResult;
+  if (difference!==0n) return invalid();
+  return {
+    periodResult:exact(net(movement)),
+    cumulativeUnclosedResult:exact(cumulativeResult),
+    assets:exact(closing.assets), liabilities:exact(closing.liabilities),
+    recordedEquity:exact(closing.equity), equityIncludingUnclosed:exact(closing.equity+cumulativeResult),
+    balanceDifference:exact(difference),
+    incomeMovements:B4_CATEGORIES.filter(c=>incomeCategories.has(c)).map(category=>({category,amount:exact(movement[category])})),
+  };
 }

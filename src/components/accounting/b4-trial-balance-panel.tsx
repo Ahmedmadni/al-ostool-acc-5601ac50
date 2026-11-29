@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { exportToExcel } from "@/lib/export";
-import { validateB4TrialBalance, type B4Scope } from "@/lib/accounting/b4-trial-balance";
+import { validateB4TrialBalance, summarizeB4Movements, type B4Scope, type B4Category } from "@/lib/accounting/b4-trial-balance";
 
 export function B4TrialBalancePanel() {
   const { user } = useAuth();
@@ -53,6 +53,8 @@ function Report({ principal }: { principal: string }) {
     },
   });
   const result=active && !report.isFetching && !report.isError ? report.data : undefined;
+  const summary=result ? summarizeB4Movements(result) : null;
+  const categoryLabels: Record<B4Category,string>={assets:"الأصول",liabilities:"الخصوم",equity:"حقوق الملكية",revenue:"الإيرادات",cost_of_revenue:"تكلفة الإيرادات",operating_expenses:"المصروفات التشغيلية",other_income:"إيرادات أخرى",other_expenses:"مصروفات أخرى"};
   const ready=scopeValid && !entities.isFetching && !periods.isFetching && !entities.isError && !periods.isError;
   return <Card className="p-5 space-y-4" dir="rtl">
     <div><h2 className="font-bold">ميزان المراجعة — الأستاذ العام B4</h2>
@@ -79,10 +81,23 @@ function Report({ principal }: { principal: string }) {
     {result && ready && (result.journal_count===0 ? <p className="text-sm text-muted-foreground">لا توجد قيود مسجلة لهذا النطاق؛ لا يُعد ذلك تأكيدًا لرصيد صفري فعلي.</p> : <>
       <div className="text-sm">{result.journal_count} قيد تراكمي حتى {result.ends_on} — {result.currency} — {result.period_status==="closed"?"فترة مغلقة":"فترة مفتوحة"}</div>
       <div className="overflow-x-auto"><table className="w-full text-sm tabular-nums">
-        <thead><tr className="border-b">{["الحساب","افتتاحي","حركة مدين","حركة دائن","ختامي"].map(t=><th className="p-2 text-start" key={t}>{t}</th>)}</tr></thead>
-        <tbody>{result.accounts.map(a=><tr className="border-b" key={a.account_code}>{[a.account_code,a.opening,a.movement_debit,a.movement_credit,a.closing].map((v,i)=><td className="p-2 whitespace-nowrap" key={i}>{v}</td>)}</tr>)}</tbody>
-        <tfoot><tr className="font-bold">{["الإجمالي",result.opening_net,result.movement_debit,result.movement_credit,result.closing_net].map((v,i)=><td className="p-2" key={i}>{v}</td>)}</tr></tfoot>
+        <thead><tr className="border-b">{["الحساب","التصنيف","افتتاحي","حركة مدين","حركة دائن","ختامي"].map(t=><th className="p-2 text-start" key={t}>{t}</th>)}</tr></thead>
+        <tbody>{result.accounts.map(a=><tr className="border-b" key={a.account_code}>{[a.account_code,categoryLabels[a.category],a.opening,a.movement_debit,a.movement_credit,a.closing].map((v,i)=><td className="p-2 whitespace-nowrap" key={i}>{v}</td>)}</tr>)}</tbody>
+        <tfoot><tr className="font-bold">{["الإجمالي","",result.opening_net,result.movement_debit,result.movement_credit,result.closing_net].map((v,i)=><td className="p-2" key={i}>{v}</td>)}</tr></tfoot>
       </table></div><p className="text-xs text-muted-foreground">الرصيد الموجب مدين والسالب دائن. الأرقام بالنص العشري الدقيق من قاعدة البيانات.</p>
+      {summary && <div className="space-y-3 border-t pt-4">
+        <h3 className="font-bold">معاينة حركات الدخل والمركز المالي</h3>
+        <p className="text-xs text-muted-foreground">هذه قراءة للأستاذ العام المسجل وليست قوائم مالية معتمدة. حركة الدخل قد تشمل قيود الإقفال؛ لم يُثبت اكتمال أرصدة الترحيل الافتتاحية أو استبعاد قيود الإقفال من نتيجة الفترة.</p>
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="rounded border p-3"><h4 className="font-medium mb-2">حركة حسابات الدخل للفترة</h4>
+            {summary.incomeMovements.map(a=><div className="flex justify-between gap-2 text-sm" key={a.category}><span>{categoryLabels[a.category]}</span><span>{a.amount}</span></div>)}
+            <div className="border-t mt-2 pt-2 flex justify-between gap-2 font-bold"><span>صافي الحركة</span><span>{summary.periodResult}</span></div>
+          </div>
+          <div className="rounded border p-3"><h4 className="font-medium mb-2">أرصدة نهاية الفترة</h4>
+            {[["الأصول",summary.assets],["الخصوم",summary.liabilities],["حقوق الملكية المسجلة",summary.recordedEquity],["صافي أرصدة الدخل غير المقفلة",summary.cumulativeUnclosedResult],["حقوق الملكية مع أرصدة الدخل",summary.equityIncludingUnclosed],["فرق المطابقة",summary.balanceDifference]].map(([label,value])=><div className="flex justify-between gap-2 text-sm" key={label}><span>{label}</span><span>{value}</span></div>)}
+          </div>
+        </div>
+      </div>}
     </>)}
   </Card>;
 }
