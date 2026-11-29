@@ -173,6 +173,7 @@ select
       or posted_lines.total_debit is distinct from payroll.employer_cost
       or posted_lines.total_credit is distinct from payroll.employer_cost
       or posted_period.id is null
+      or posted_registry.journal_id is null
       or posted_gl.memo is distinct from 'Payroll ' || payroll.run_no
       or posting.source_revision is distinct from 1
       or payroll_mapping.mapping_count <> 4
@@ -193,6 +194,15 @@ left join public.onexa_fiscal_periods posted_period
  and posted_period.tenant_id = payroll.tenant_id
  and posted_period.legal_entity_id = posting.legal_entity_id
  and posted_gl.accounting_date between posted_period.starts_on and posted_period.ends_on
+left join public.onexa_posting_registry posted_registry
+  on posted_registry.journal_id=posted_gl.id
+ and posted_registry.tenant_id=payroll.tenant_id
+ and posted_registry.legal_entity_id=posting.legal_entity_id
+ and posted_registry.source_document_type='payroll_run'
+ and posted_registry.source_document_id=payroll.payroll_run_id::text
+ and posted_registry.source_revision=1
+ and posted_registry.idempotency_key=concat_ws(':','onexa-posting-v1',
+   payroll.tenant_id,posting.legal_entity_id::text,'payroll_run',payroll.payroll_run_id::text,'1')
 left join lateral (
   select count(*)::integer as line_count,
     coalesce(sum(l.debit),0) as total_debit,
@@ -538,12 +548,36 @@ begin
        or _existing.loan_recovery is distinct from _loan_recovery
        or _existing.cost_ledger_amount is distinct from _cost_ledger_amount
        or _existing.employee_count is distinct from _employee_count
-       or not exists (
+    then
+      raise exception 'ONEXA_PAYROLL_POSTING_RETRY_CONFLICT';
+    end if;
+    _journal_id := _existing.journal_id;
+  else
+  select public.onexa_post_journal(
+    _legal_entity_id => _legal_entity_id,
+    _source_document_type => 'payroll_run',
+    _source_document_id => _run.id::text,
+    _source_revision => 1,
+    -- B4 accepts exactly "approved"; a paid run is already approved.
+    _source_status => 'approved',
+    _source_snapshot => _expected_snapshot,
+    _accounting_date => _accounting_date,
+    _period_code => btrim(_period_code),
+    _currency => 'SAR',
+    _memo => 'Payroll ' || _run.run_no,
+    _lines => _journal_lines
+  )::uuid into _journal_id;
+  end if;
+  if _journal_id is null then raise exception 'ONEXA_POST_JOURNAL_INVALID_RESPONSE'; end if;
+
+  -- Validate the actual returned receipt on BOTH first posting and retry,
+  -- even when a legacy B4 implementation returns an existing UUID.
+  if not exists (
          select 1
          from public.onexa_journal_headers h
          join public.onexa_fiscal_periods period
            on period.id = h.fiscal_period_id
-         where h.id = _existing.journal_id
+         where h.id = _journal_id
            and h.tenant_id = _tenant_id
            and h.legal_entity_id = _legal_entity_id
            and h.source_document_type = 'payroll_run'
@@ -560,6 +594,17 @@ begin
            and h.total_credit = _employer_cost
            and h.source_snapshot = _expected_snapshot
            and h.memo = 'Payroll ' || _run.run_no
+           and exists (
+             select 1 from public.onexa_posting_registry registry
+             where registry.journal_id=h.id
+               and registry.tenant_id=_tenant_id
+               and registry.legal_entity_id=_legal_entity_id
+               and registry.source_document_type='payroll_run'
+               and registry.source_document_id=_run.id::text
+               and registry.source_revision=1
+               and registry.idempotency_key=concat_ws(':','onexa-posting-v1',
+                 _tenant_id,_legal_entity_id::text,'payroll_run',_run.id::text,'1')
+           )
            and (select count(*) from public.onexa_journal_lines l
                 where l.journal_id = h.id and l.tenant_id = _tenant_id)
              = jsonb_array_length(_journal_lines)
@@ -572,26 +617,14 @@ begin
                 where l.journal_id=h.id and l.tenant_id=_tenant_id
                ) = _journal_lines
        ) then
+    if _existing.journal_id is not null then
       raise exception 'ONEXA_PAYROLL_POSTING_RETRY_CONFLICT';
     end if;
+    raise exception 'ONEXA_PAYROLL_POSTING_RECEIPT_INVALID';
+  end if;
+  if _existing.journal_id is not null then
     return _existing.journal_id;
   end if;
-
-  select public.onexa_post_journal(
-    _legal_entity_id => _legal_entity_id,
-    _source_document_type => 'payroll_run',
-    _source_document_id => _run.id::text,
-    _source_revision => 1,
-    -- B4 accepts exactly "approved"; a paid run is already approved.
-    _source_status => 'approved',
-    _source_snapshot => _expected_snapshot,
-    _accounting_date => _accounting_date,
-    _period_code => btrim(_period_code),
-    _currency => 'SAR',
-    _memo => 'Payroll ' || _run.run_no,
-    _lines => _journal_lines
-  )::uuid into _journal_id;
-  if _journal_id is null then raise exception 'ONEXA_POST_JOURNAL_INVALID_RESPONSE'; end if;
 
   insert into public.onexa_payroll_posting_runs (
     payroll_run_id, tenant_id, legal_entity_id, branch_id, journal_id,
