@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -67,6 +67,7 @@ begin
   raise exception 'G65_REVIEW_PERMISSION_HINT_INVALID'; end if;
  count_review_id:=public.onexa_submit_inventory_count_review(e,b,wh,item,'SAR','5',now(),'review-1','6','60',observed_at);
  stale_review_id:=public.onexa_submit_inventory_count_review(e,b,wh,item,'SAR','7',now(),'review-2','6','60',observed_at);
+ excess_review_id:=public.onexa_submit_inventory_count_review(e,b,wh,item,'SAR','8',now(),'review-excess','6','60',observed_at);
  begin
   perform public.onexa_decide_inventory_count_review(count_review_id,'reviewed','self review');
   raise exception 'G65_SELF_REVIEW_ALLOWED';
@@ -77,6 +78,38 @@ begin
  exception when others then if sqlerrm<>'ONEXA_COUNT_REVIEW_REFERENCE_ALREADY_USED' then raise; end if; end;
  perform set_config('test.user_id',maker::text,true);
  perform public.onexa_decide_inventory_count_review(count_review_id,'reviewed','synthetic independent review');
+ perform public.onexa_decide_inventory_count_review(excess_review_id,'reviewed','synthetic independent excess count review');
+ select count(*) into prior_journal_count from public.onexa_journal_headers;
+ begin
+  perform public.onexa_submit_excess_valuation(count_review_id,'12.345678','source','basis');
+  raise exception 'G65_SHORTAGE_AS_EXCESS_ACCEPTED';
+ exception when others then if sqlerrm<>'ONEXA_EXCESS_REVIEW_REQUIRED' then raise; end if; end;
+ perform public.onexa_submit_excess_valuation(excess_review_id,'12.345678','synthetic cost evidence','synthetic invoice cost basis');
+ begin
+  perform public.onexa_decide_excess_valuation(excess_review_id,'reviewed','self');
+  raise exception 'G65_EXCESS_SELF_REVIEW_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_EXCESS_SELF_REVIEW_FORBIDDEN' then raise; end if; end;
+ perform set_config('test.user_id',reviewer::text,true);
+ begin
+  update public.onexa_inventory_balances set updated_at=observed_at+interval '1 second' where item_id=item;
+  begin
+   perform public.onexa_decide_excess_valuation(excess_review_id,'reviewed','stale');
+   raise exception 'G65_STALE_EXCESS_ACCEPTED';
+  exception when others then if sqlerrm<>'ONEXA_INVENTORY_COUNT_STALE_SNAPSHOT' then raise; end if; end;
+  raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ perform public.onexa_decide_excess_valuation(excess_review_id,'reviewed','independent valuation evidence review');
+ if not exists(select 1 from public.onexa_inventory_excess_valuations where review_id=excess_review_id and status='reviewed'
+ and quantity=2 and total_value=24.6914 and submitted_by=maker and reviewed_by=reviewer) then
+ raise exception 'G65_EXCESS_VALUATION_WRONG'; end if;
+ if (select count(*) from public.onexa_journal_headers)<>prior_journal_count or not exists(
+ select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60) then
+ raise exception 'G65_EXCESS_REVIEW_MUTATED_LEDGER'; end if;
+ if has_table_privilege('authenticated','public.onexa_inventory_excess_valuations','INSERT')
+ or has_table_privilege('authenticated','public.onexa_inventory_excess_valuations','UPDATE')
+ or has_table_privilege('authenticated','public.onexa_inventory_excess_valuations','DELETE') then
+ raise exception 'G65_EXCESS_DIRECT_WRITE_ALLOWED'; end if;
+ perform set_config('test.user_id',maker::text,true);
  if not exists(select 1 from public.onexa_inventory_count_reviews where id=count_review_id and status='reviewed'
   and reviewed_by=maker and submitted_by=reviewer and evidence->'adjustment_authorized'='false'::jsonb) then
   raise exception 'G65_REVIEW_EVIDENCE_INVALID'; end if;
@@ -86,6 +119,17 @@ begin
  date_trunc('month',now() at time zone 'UTC')::date,
  (date_trunc('month',now() at time zone 'UTC')+interval '1 month - 1 day')::date,'open')
  on conflict(tenant_id,legal_entity_id,period_code) do nothing;
+ preview:=public.onexa_get_excess_valuation(excess_review_id);
+ if jsonb_typeof(preview->'total_value') is distinct from 'string' or (preview->>'total_value')::numeric<>24.6914 then
+ raise exception 'G65_EXCESS_EXACT_READ_FAILED'; end if;
+ preview:=public.onexa_preview_inventory_excess_adjustment(excess_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-GRNI','synthetic review-only offset');
+ if preview->>'source' is distinct from 'INVENTORY_EXCESS_JOURNAL_PREVIEW' or preview->>'posted' is distinct from 'false'
+ or preview->>'adjustment_authorized' is distinct from 'false' or (preview->>'amount')::numeric<>24.6914
+ or preview->'lines'->0->>'account_code' is distinct from 'G65-STOCK' or preview->'lines'->1->>'account_code' is distinct from 'G65-GRNI' then raise exception 'G65_EXCESS_DRAFT_INVALID'; end if;
+ begin
+ perform public.onexa_preview_inventory_excess_adjustment(excess_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-STOCK','wrong account');
+ raise exception 'G65_EXCESS_WRONG_OFFSET_ACCEPTED';
+ exception when others then if sqlerrm<>'ONEXA_COUNT_ADJUSTMENT_ACCOUNT_INVALID' then raise; end if; end;
  preview:=public.onexa_preview_inventory_shortage_adjustment(count_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-COST','synthetic shortage');
  if preview->>'source' is distinct from 'INVENTORY_SHORTAGE_JOURNAL_PREVIEW'
  or preview->>'adjustment_authorized' is distinct from 'false'

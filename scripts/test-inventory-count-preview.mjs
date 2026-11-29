@@ -29,3 +29,16 @@ assert.equal(validateShortageDraft(draft,reviewed,input),draft);
 for(const bad of [{...draft,posted:true},{...draft,adjustment_authorized:true},{...draft,review_id:"foreign"},{...draft,estimated_amount:"9.99"},{...draft,lines:[draft.lines[0],{...draft.lines[1],credit:"9.9999"}]},{...draft,lines:[draft.lines[0],{...draft.lines[1],account_code:"EXP"}]}])assert.throws(()=>validateShortageDraft(bad,reviewed,input));
 assert.throws(()=>validateShortageDraft(draft,row,input));
 assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_SHORTAGE_PREVIEW=""'));
+
+const {validateExcessValuation,validateExcessDraft}=await import("data:text/javascript;base64,"+Buffer.from(out).toString("base64"));
+const excess={...reviewed,evidence:{...result,difference_kind:"excess",counted_quantity:"8",quantity_difference:"2",estimated_shortage_value:null,excess_valuation_required:true}};
+const val={review_id:excess.id,tenant_id:excess.tenant_id,quantity:"2",unit_cost:"12.345678",total_value:"24.6914",valuation_reference:"V1",valuation_basis:"invoice",submitted_by:"maker",submitted_at:at,status:"reviewed",reviewed_by:"reviewer",reviewed_at:at,review_note:"checked"};
+assert.equal(validateExcessValuation(val,excess),val);
+assert.throws(()=>validateExcessValuation({...val,total_value:"24.6913"},excess));
+assert.throws(()=>validateExcessValuation({...val,reviewed_by:"maker"},excess));
+const ein={period:"2026-11",date:"2026-11-29",offset:"LIAB",reason:"review"};
+const ed={...scope,source:"INVENTORY_EXCESS_JOURNAL_PREVIEW",review_id:excess.id,reference:excess.reference,period_code:ein.period,accounting_date:ein.date,reason:ein.reason,quantity:"2",amount:"24.6914",valuation_reference:"V1",valuation_reviewed_by:"reviewer",offset_category:"liabilities",mapping_requires_finance_confirmation:true,opening_balance_certified:false,physical_count_certified:false,adjustment_authorized:false,posted:false,lines:[{account_code:"STOCK",debit:"24.6914",credit:"0"},{account_code:"LIAB",debit:"0",credit:"24.6914"}]};
+assert.equal(validateExcessDraft(ed,excess,val,ein),ed);
+assert.throws(()=>validateExcessDraft({...ed,posted:true},excess,val,ein));
+assert.throws(()=>validateExcessDraft({...ed,lines:[ed.lines[0],{...ed.lines[1],credit:"24.6913"}]},excess,val,ein));
+assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_EXCESS_VALUATION=""'));
