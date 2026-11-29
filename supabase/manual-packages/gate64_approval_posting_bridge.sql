@@ -117,6 +117,28 @@ begin
   if new.posted_by is distinct from _actor or new.posted_journal_id is null then
     raise exception 'ONEXA_GOVERNED_POSTING_AUDIT_REQUIRED';
   end if;
+  -- Defense in depth: an assigned approver is not necessarily an authorized
+  -- financial poster. A NULL permission must also deny the transition.
+  if onexa_private.has_module_action(_actor, old.module_key, 'post') is not true then
+    raise exception 'ONEXA_GOVERNED_POST_NOT_AUTHORIZED';
+  end if;
+  -- A UUID alone is not proof of a posting. All seven covered publishers
+  -- identify their B4 journal by the original business document and revision.
+  if not exists (
+    select 1 from public.onexa_journal_headers journal
+    where journal.id = new.posted_journal_id
+      and journal.tenant_id = old.tenant_id
+      and journal.legal_entity_id = old.legal_entity_id
+      and journal.source_document_type = old.document_type
+      and journal.source_document_id = old.id::text
+      and journal.source_revision = old.revision
+      and journal.currency = old.currency
+      and journal.state = 'posted'
+      and journal.total_debit > 0
+      and journal.total_debit = journal.total_credit
+  ) then
+    raise exception 'ONEXA_GOVERNED_POSTING_RECEIPT_INVALID';
+  end if;
 
   select * into _instance
   from public.onexa_approval_instances instance
@@ -136,7 +158,7 @@ begin
     if _step.id is null or _step.action_key <> 'post' then
       raise exception 'ONEXA_APPROVAL_POST_STEP_REQUIRED';
     end if;
-    if not onexa_private.approval_actor_matches_step(_step.id, old.id, _actor) then
+    if onexa_private.approval_actor_matches_step(_step.id, old.id, _actor) is not true then
       raise exception 'ONEXA_POST_STEP_NOT_ASSIGNED_TO_ACTOR';
     end if;
     if _actor = old.created_by
@@ -250,7 +272,7 @@ begin
     and document.posted_journal_id is null;
   if not found then return false; end if;
 
-  if not onexa_private.has_module_action(_actor, _document.module_key, 'post') then
+  if onexa_private.has_module_action(_actor, _document.module_key, 'post') is not true then
     return false;
   end if;
 
@@ -266,12 +288,12 @@ begin
     select * into _step
     from public.onexa_approval_workflow_steps step
     where step.id = _instance.current_step_id and step.tenant_id = _tenant;
-    return _step.action_key = 'post'
+    return coalesce(_step.action_key = 'post'
       and onexa_private.approval_actor_matches_step(_step.id, _document.id, _actor)
       and (
         _actor <> _document.created_by
         or not public.onexa_approval_separation_required(_document.document_type, 'post')
-      );
+      ), false);
   end if;
 
   if exists (
@@ -284,8 +306,8 @@ begin
       and workflow.is_active and step.is_required and step.action_key = 'post'
   ) then return false; end if;
 
-  return _actor <> _document.created_by
-    or not public.onexa_approval_separation_required(_document.document_type, 'post');
+  return coalesce(_actor <> _document.created_by
+    or not public.onexa_approval_separation_required(_document.document_type, 'post'), false);
 end;
 $function$;
 

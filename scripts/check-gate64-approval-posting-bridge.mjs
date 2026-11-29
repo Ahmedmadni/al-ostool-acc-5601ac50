@@ -33,6 +33,21 @@ for (const engine of [
   assert.ok(sql.includes(engine), `Posting engine is not governed: ${engine}`);
 }
 
+const smoke = read("scripts/sql-fixtures/native-g64-real-approval-posting-smoke.sql");
+for (const marker of [
+  "ONEXA_GOVERNED_POST_NOT_AUTHORIZED",
+  "ONEXA_GOVERNED_POSTING_RECEIPT_INVALID",
+  "journal.source_document_id = old.id::text",
+  "journal.source_revision = old.revision",
+  "journal.total_debit = journal.total_credit",
+  "journal.tenant_id = old.tenant_id",
+]) assert.ok(sql.includes(marker), "Gate64 server receipt guard missing: "+marker);
+for (const marker of [
+  "SMOKE_G64_MISSING_JOURNAL_ACCEPTED",
+  "SMOKE_G64_WRONG_JOURNAL_REVISION_ACCEPTED",
+  "SMOKE_G64_DIRECT_POST_WITHOUT_PERMISSION",
+  "SMOKE_G64_DENIED_DIRECT_POST_CHANGED_STATE",
+]) assert.ok(smoke.includes(marker), "Gate64 trigger negative regression missing: "+marker);
 assert.ok(sql.includes("before update on public.onexa_business_documents"));
 assert.ok(sql.includes("after update on public.onexa_business_documents"));
 assert.ok(sql.includes("with (security_invoker = true)"));
