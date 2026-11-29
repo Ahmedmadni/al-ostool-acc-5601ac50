@@ -4,8 +4,8 @@ do $$ begin
    raise exception 'G39_DISPOSABLE_ONLY';
  end if;
 end $$;
-alter table public.onexa_business_documents add column due_date date;
-alter table public.onexa_account_role_mappings add column id uuid not null default gen_random_uuid();
+alter table public.onexa_business_documents add column if not exists due_date date;
+alter table public.onexa_account_role_mappings add column if not exists id uuid not null default gen_random_uuid();
 create table public.onexa_sales_posting_runs(
  document_id uuid primary key references public.onexa_business_documents(id),
  tenant_id text not null,legal_entity_id uuid not null,journal_id uuid not null unique,
