@@ -6,6 +6,9 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { exportToExcel } from "@/lib/export";
+import { ONEXA_B4_CLOSE_DIAGNOSTIC_ENABLED, ONEXA_B4_CONTROL_COMPARISON_ENABLED } from "@/lib/runtime-flags";
+import { B4CloseDiagnostic } from "@/components/accounting/b4-close-diagnostic";
+import { B4ControlComparison } from "@/components/accounting/b4-control-comparison";
 import { validateB4TrialBalance, summarizeB4Movements, type B4Scope, type B4Category } from "@/lib/accounting/b4-trial-balance";
 
 export function B4TrialBalancePanel() {
@@ -76,6 +79,9 @@ function Report({ principal }: { principal: string }) {
         exportToExcel(result.accounts.map(a=>({المصدر:result.source,الكيان:result.legal_entity_id,الفترة:result.period_code,العملة:result.currency,...a})), "B4-trial-balance-"+result.period_code+"-"+result.currency);
       }}>تصدير Excel</Button>
     </div>
+    {ONEXA_B4_CLOSE_DIAGNOSTIC_ENABLED && ready && <B4CloseDiagnostic
+      key={JSON.stringify([principal,entity,period])} principal={principal} entity={entity} period={period}
+    />}
     {(entities.isError || periods.isError || (active && report.isError)) && <p role="alert" className="text-destructive text-sm">تعذر تحميل تقرير الأستاذ العام أو التحقق من صلاحياته وسلامة قيوده. لم يُستبدل ببيانات مستوردة.</p>}
     {(entities.isFetching || periods.isFetching || (active && report.isFetching)) && <p role="status" className="text-sm">جارٍ تحميل البيانات…</p>}
     {result && ready && (result.journal_count===0 ? <p className="text-sm text-muted-foreground">لا توجد قيود مسجلة لهذا النطاق؛ لا يُعد ذلك تأكيدًا لرصيد صفري فعلي.</p> : <>
@@ -85,6 +91,7 @@ function Report({ principal }: { principal: string }) {
         <tbody>{result.accounts.map(a=><tr className="border-b" key={a.account_code}>{[a.account_code,categoryLabels[a.category],a.opening,a.movement_debit,a.movement_credit,a.closing].map((v,i)=><td className="p-2 whitespace-nowrap" key={i}>{v}</td>)}</tr>)}</tbody>
         <tfoot><tr className="font-bold">{["الإجمالي","",result.opening_net,result.movement_debit,result.movement_credit,result.closing_net].map((v,i)=><td className="p-2" key={i}>{v}</td>)}</tr></tfoot>
       </table></div><p className="text-xs text-muted-foreground">الرصيد الموجب مدين والسالب دائن. الأرقام بالنص العشري الدقيق من قاعدة البيانات.</p>
+      {ONEXA_B4_CONTROL_COMPARISON_ENABLED && <B4ControlComparison key={JSON.stringify([principal,result.legal_entity_id,result.period_code,result.currency,report.dataUpdatedAt])} principal={principal} report={result}/>}
       {summary && <div className="space-y-3 border-t pt-4">
         <h3 className="font-bold">معاينة حركات الدخل والمركز المالي</h3>
         <p className="text-xs text-muted-foreground">هذه قراءة للأستاذ العام المسجل وليست قوائم مالية معتمدة. حركة الدخل قد تشمل قيود الإقفال؛ لم يُثبت اكتمال أرصدة الترحيل الافتتاحية أو استبعاد قيود الإقفال من نتيجة الفترة.</p>
