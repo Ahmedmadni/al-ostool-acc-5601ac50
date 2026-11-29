@@ -51,12 +51,21 @@ begin
    if sqlerrm <> 'ONEXA_TB_IMPORT_FORBIDDEN' then raise; end if;
  end;
  perform set_config('test.user_id','a0000000-0000-4000-8000-000000000011',true);
- if public.onexa_replace_imported_trial_balance('2026-11',_new)<>2
-   or (select sum(debit) from public.trial_balance_entries where tenant_id='tenant-smoke-A')<>200
-   or (select count(*) from public.trial_balance_entries where tenant_id='tenant-smoke-B' and debit=99)<>1
-   or has_table_privilege('authenticated','public.trial_balance_entries','DELETE')
+ -- Execute the volatile replacement in a separate PL/pgSQL statement;
+ -- SQL boolean evaluation order and statement snapshots must not determine
+ -- whether a subsequent read observes its writes.
+ if public.onexa_replace_imported_trial_balance('2026-11',_new)<>2 then
+   raise exception 'TB_REPLACEMENT_COUNT_INVALID';
+ end if;
+ if (select sum(debit) from public.trial_balance_entries where tenant_id='tenant-smoke-A') is distinct from 200::numeric then
+   raise exception 'TB_REPLACEMENT_AMOUNT_INVALID';
+ end if;
+ if (select count(*) from public.trial_balance_entries where tenant_id='tenant-smoke-B' and debit=99)<>1 then
+   raise exception 'TB_REPLACEMENT_FOREIGN_TENANT_CHANGED';
+ end if;
+ if has_table_privilege('authenticated','public.trial_balance_entries','DELETE')
    or has_function_privilege('anon','public.onexa_replace_imported_trial_balance(text,jsonb)','EXECUTE') then
-   raise exception 'TB_REPLACEMENT_OR_TENANT_ACL_INVALID';
+   raise exception 'TB_REPLACEMENT_ACL_INVALID';
  end if;
 end;
 $test$;
