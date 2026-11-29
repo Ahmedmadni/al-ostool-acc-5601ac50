@@ -40,6 +40,11 @@ begin
       and not opening_balance_certified and not physical_count_certified) then
    raise exception 'G65_ROLLFORWARD_FALSE_OR_MISSING'; end if;
  select updated_at into observed_at from public.onexa_inventory_balances where item_id=item;
+ preview:=public.onexa_inventory_count_snapshot(e,b,wh,item,'SAR');
+ if preview->>'source' is distinct from 'MANUAL_COUNT_SNAPSHOT'
+ or (preview->>'recorded_quantity')::numeric<>6 or (preview->>'recorded_value')::numeric<>60
+ or preview->>'adjustment_authorized' is distinct from 'false' then
+   raise exception 'G65_COUNT_SNAPSHOT_INVALID'; end if;
  preview:=public.onexa_preview_inventory_count(e,b,wh,item,'SAR','5',now(),'synthetic count','6','60',observed_at);
  if preview->>'difference_kind' is distinct from 'shortage'
    or (preview->>'quantity_difference')::numeric<>-1

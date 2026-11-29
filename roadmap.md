@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 29 count UI: separate default-off read-only panel on stock page, explicit entity/branch/warehouse/item/currency, exact decimal snapshot RPC and scoped response validation, count reference/time, shortage estimate and excess valuation hold, Excel preview export. Does not mix legacy FIFO, persist count, approve or post. CI and restored Staging pending.
+
 - [ ] November 29 Phase 29 count preview: security-invoker read-only manual count comparison requires same entity/branch/warehouse/item/currency, reference, count timestamp and unchanged observed stock quantity/value/timestamp; rejects unavailable or unverified recorded history. Exact quantity difference and estimated shortage carrying value; excess requires independent valuation. Never certifies physical count or posts an adjustment. Synthetic tests and Staging pending.
 
 - [ ] November 29 Phase 29 stock rollforward diagnostic: read-only, security-invoker current recorded balances versus recorded movements by tenant/entity/branch/warehouse/item/currency. Preserve missing balance/history as unavailable, detect exact quantity/value differences and invalid or unsupported movement linkage. Never certify opening history, physical counts or authorize adjustment. Actual G65/B4 synthetic fixtures only; CI and independent Staging pending.

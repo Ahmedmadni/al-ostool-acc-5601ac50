@@ -74,4 +74,28 @@ end;
 $preview$;
 revoke all on function public.onexa_preview_inventory_count(uuid,uuid,uuid,uuid,text,text,timestamptz,text,text,text,timestamptz) from public,anon,authenticated;
 grant execute on function public.onexa_preview_inventory_count(uuid,uuid,uuid,uuid,text,text,timestamptz,text,text,text,timestamptz) to authenticated;
+-- Return exact decimal strings, rather than lossy JSON numeric amounts.
+create or replace function public.onexa_inventory_count_snapshot(
+ _legal_entity_id uuid,_branch_id uuid,_warehouse_id uuid,_item_id uuid,_currency text
+) returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public
+as $snapshot$
+declare _stock record;
+begin
+ select r.*,b.updated_at into _stock
+ from public.onexa_inventory_stock_rollforward r
+ join public.onexa_inventory_balances b using(tenant_id,legal_entity_id,branch_id,warehouse_id,item_id,valuation_currency)
+ where r.tenant_id=onexa_private.claim_tenant_id() and r.legal_entity_id=_legal_entity_id
+ and r.branch_id=_branch_id and r.warehouse_id=_warehouse_id and r.item_id=_item_id and r.valuation_currency=_currency;
+ if not found then raise exception 'ONEXA_INVENTORY_COUNT_BALANCE_UNAVAILABLE'; end if;
+ if _stock.diagnostic_status is distinct from 'recorded_movements_agree' then
+  raise exception 'ONEXA_INVENTORY_COUNT_HISTORY_UNVERIFIED'; end if;
+ return jsonb_build_object('source','MANUAL_COUNT_SNAPSHOT','legal_entity_id',_legal_entity_id,
+ 'branch_id',_branch_id,'warehouse_id',_warehouse_id,'item_id',_item_id,'currency',_currency,
+ 'recorded_quantity',_stock.recorded_quantity::text,'recorded_value',_stock.recorded_value::text,
+ 'balance_updated_at',_stock.updated_at,'snapshot_at',statement_timestamp(),
+ 'opening_balance_certified',false,'physical_count_certified',false,'adjustment_authorized',false);
+end;
+$snapshot$;
+revoke all on function public.onexa_inventory_count_snapshot(uuid,uuid,uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.onexa_inventory_count_snapshot(uuid,uuid,uuid,uuid,text) to authenticated;
 commit;

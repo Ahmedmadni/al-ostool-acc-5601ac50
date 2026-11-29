@@ -142,3 +142,7 @@ export const ONEXA_B4_CLOSE_DIAGNOSTIC_ENABLED = ONEXA_B4_TRIAL_BALANCE_ENABLED 
 // Independent, read-only/manual control-account comparison; disabled pending UAT.
 export const ONEXA_B4_CONTROL_COMPARISON_ENABLED = ONEXA_B4_TRIAL_BALANCE_ENABLED &&
   import.meta.env.VITE_ENABLE_ONEXA_B4_CONTROL_COMPARISON === "true";
+
+// Independent manual count preview, default off until real Staging acceptance.
+export const ONEXA_INVENTORY_COUNT_PREVIEW_ENABLED = ONEXA_INVENTORY_POSTING_ENABLED &&
+  import.meta.env.VITE_ENABLE_ONEXA_INVENTORY_COUNT_PREVIEW === "true";
