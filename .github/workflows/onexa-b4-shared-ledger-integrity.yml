@@ -108,3 +108,7 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate37_payroll_gl_posting.sql
       - name: Verify real Gate37/B4 paid payroll, tenancy, exact cost and historical retry
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate37-real-b4-payroll-integration-smoke.sql
+      - name: Compile reviewed B4 trial balance report RPC
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_b4_trial_balance_REVIEW_ONLY.sql
+      - name: Verify opening movement closing, historical reversal and report permission
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/onexa-b4-trial-balance-smoke.sql
