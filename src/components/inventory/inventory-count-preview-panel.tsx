@@ -15,7 +15,7 @@ type Master={id:string;name_ar:string;sku?:string};
 type Setup={entities:Entity[];branches:Branch[];warehouses:Master[];items:Master[]};
 const db=supabase as any;
 export function InventoryCountPreviewPanel(){
- const {user}=useAuth();const tenant=String(user?.app_metadata?.tenant_id??"");
+ const {user}=useAuth();const tenant=typeof user?.app_metadata?.onexa_tenant_id==="string"?user.app_metadata.onexa_tenant_id.trim():"";
  return user&&tenant?<CountPanel key={user.id+":"+tenant} principal={user.id+":"+tenant} tenant={tenant} userId={user.id}/>:null;
 }
 function CountPanel({principal,tenant,userId}:{principal:string;tenant:string;userId:string}){

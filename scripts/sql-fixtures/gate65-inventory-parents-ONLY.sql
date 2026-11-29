@@ -86,3 +86,6 @@ insert into public.fixture_module_grants
 select m.tenant_id,m.user_id,'inventory','create' from public.onexa_workspace_memberships m on conflict do nothing;
 insert into public.fixture_module_grants
 select m.tenant_id,m.user_id,'finance','approve' from public.onexa_workspace_memberships m on conflict do nothing;
+
+insert into public.fixture_module_grants
+select m.tenant_id,m.user_id,'finance','create' from public.onexa_workspace_memberships m on conflict do nothing;
