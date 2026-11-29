@@ -14,7 +14,7 @@ import { validateB4TrialBalance, summarizeB4Movements, type B4Scope, type B4Cate
 export function B4TrialBalancePanel() {
   const { user } = useAuth();
   // Remount on principal change to discard the prior scope selection.
-  const tenant = String(user?.app_metadata?.tenant_id ?? "");
+  const tenant = typeof user?.app_metadata?.onexa_tenant_id === "string" ? user.app_metadata.onexa_tenant_id.trim() : "";
   return user && tenant ? <Report key={user.id + ":" + tenant} principal={user.id + ":" + tenant} /> : null;
 }
 

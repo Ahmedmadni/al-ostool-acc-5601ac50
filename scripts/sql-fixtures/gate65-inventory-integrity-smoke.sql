@@ -80,6 +80,29 @@ begin
  if not exists(select 1 from public.onexa_inventory_count_reviews where id=count_review_id and status='reviewed'
   and reviewed_by=maker and submitted_by=reviewer and evidence->'adjustment_authorized'='false'::jsonb) then
   raise exception 'G65_REVIEW_EVIDENCE_INVALID'; end if;
+ -- Ensure a synthetic open period for the fixture count timestamp.
+ insert into public.onexa_fiscal_periods(tenant_id,legal_entity_id,period_code,starts_on,ends_on,status)
+ values('tenant-smoke-A',e,to_char(now() at time zone 'UTC','YYYY-MM'),
+ date_trunc('month',now() at time zone 'UTC')::date,
+ (date_trunc('month',now() at time zone 'UTC')+interval '1 month - 1 day')::date,'open')
+ on conflict(tenant_id,legal_entity_id,period_code) do nothing;
+ preview:=public.onexa_preview_inventory_shortage_adjustment(count_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-COST','synthetic shortage');
+ if preview->>'source' is distinct from 'INVENTORY_SHORTAGE_JOURNAL_PREVIEW'
+ or preview->>'adjustment_authorized' is distinct from 'false'
+ or preview->>'posted' is distinct from 'false'
+ or (preview->>'estimated_amount')::numeric<>10
+ or preview->'lines'->0->>'account_code' is distinct from 'G65-COST'
+ or preview->'lines'->1->>'account_code' is distinct from 'G65-STOCK'
+ or (preview->'lines'->0->>'debit')::numeric<>(preview->'lines'->1->>'credit')::numeric then
+  raise exception 'G65_ADJUSTMENT_DRAFT_INVALID'; end if;
+ begin
+  perform public.onexa_preview_inventory_shortage_adjustment(count_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-STOCK','wrong offset');
+  raise exception 'G65_WRONG_ADJUSTMENT_ACCOUNT_ACCEPTED';
+ exception when others then if sqlerrm<>'ONEXA_COUNT_ADJUSTMENT_ACCOUNT_INVALID' then raise; end if; end;
+ begin
+  perform public.onexa_preview_inventory_shortage_adjustment(stale_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-COST','unreviewed');
+  raise exception 'G65_UNREVIEWED_ADJUSTMENT_ACCEPTED';
+ exception when others then if sqlerrm<>'ONEXA_COUNT_REVIEW_REQUIRED' then raise; end if; end;
  begin
   perform public.onexa_decide_inventory_count_review(count_review_id,'rejected','second decision');
   raise exception 'G65_REPEAT_DECISION_ALLOWED';
