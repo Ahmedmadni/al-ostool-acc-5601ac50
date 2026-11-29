@@ -202,6 +202,7 @@ declare
   e constant uuid := 'a0000000-0000-4000-8000-000000000001';
   actor constant uuid := 'a0000000-0000-4000-8000-000000000015';
   j constant uuid := 'a0000000-0000-4000-8000-000000000098';
+  wrong_journal uuid;
 begin
   perform set_config('test.tenant_id','tenant-smoke-A',true);
   perform set_config('test.user_id',actor::text,true);
@@ -213,12 +214,17 @@ begin
     if sqlerrm <> 'ONEXA_GOVERNED_POSTING_RECEIPT_INVALID' then raise; end if;
   end;
   begin
-    insert into public.onexa_journal_headers(
-      id,tenant_id,legal_entity_id,state,source_document_type,source_document_id,
-      source_revision,currency,total_debit,total_credit
-    ) values (j,'tenant-smoke-A',e,'posted','project_cost',d::text,2,'SAR',125,125);
+    -- Use the fixture B4 posting RPC rather than inserting ledger rows.
+    wrong_journal := public.onexa_post_journal(
+      e,'project_cost',d::text,2,'approved','{}'::jsonb,current_date,
+      to_char(current_date,'YYYY-MM'),'SAR','Wrong revision negative test',
+      jsonb_build_array(
+        jsonb_build_object('account_code','5200','debit',125,'credit',0),
+        jsonb_build_object('account_code','2100','debit',0,'credit',125)
+      )
+    );
     update public.onexa_business_documents set status='posted',
-      posted_journal_id=j, posted_by=actor where id=d;
+      posted_journal_id=wrong_journal, posted_by=actor where id=d;
     raise exception 'SMOKE_G64_WRONG_JOURNAL_REVISION_ACCEPTED';
   exception when others then
     if sqlerrm <> 'ONEXA_GOVERNED_POSTING_RECEIPT_INVALID' then raise; end if;
@@ -238,7 +244,7 @@ begin
   end;
   if not exists (select 1 from public.onexa_business_documents
       where id=d and status='approved' and posted_journal_id is null)
-    or exists (select 1 from public.onexa_journal_headers where id=j)
+    or exists (select 1 from public.onexa_journal_headers where source_document_id=d::text)
     or not exists (select 1 from public.onexa_approval_instances
       where document_id=d and status='awaiting_post') then
     raise exception 'SMOKE_G64_DENIED_DIRECT_POST_CHANGED_STATE';
