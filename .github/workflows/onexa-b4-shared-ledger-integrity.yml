@@ -130,3 +130,9 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate41_bank_transfers.sql
       - name: Verify exact bank transfer receipts and reversal evidence
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate41-bank-transfer-integrity-smoke.sql
+      - name: Prepare disposable fixed assets register
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate38-fixed-assets-parents-ONLY.sql
+      - name: Compile actual Gate38 depreciation package
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate38_fixed_assets_gl_posting.sql
+      - name: Verify exact depreciation receipts, register and reversed-history hold
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate38-depreciation-integrity-smoke.sql

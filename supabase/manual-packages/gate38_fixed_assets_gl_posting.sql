@@ -141,6 +141,64 @@ create trigger onexa_guard_posted_asset_financials
 before update on public.fixed_assets
 for each row execute function public.onexa_guard_posted_asset_financials();
 
+create or replace view public.onexa_asset_depreciation_receipt_evidence
+with (security_invoker = true) as
+select p.tenant_id,p.asset_id,p.period_code,p.accounting_date,p.journal_id,
+  case
+    when h.id is null then 'journal_missing'
+    when h.state='reversed' then 'journal_reversed'
+    when h.state is distinct from 'posted' or h.reversal_journal_id is not null
+      or h.source_document_type is distinct from 'depreciation_run'
+      or h.source_document_id is distinct from p.asset_id::text||':'||p.period_code
+      or h.source_revision is distinct from p.source_revision
+      or h.accounting_date is distinct from p.accounting_date
+      or h.currency is distinct from 'SAR'
+      or h.total_debit is distinct from p.depreciation_amount
+      or h.total_credit is distinct from p.depreciation_amount
+      or p.closing_accumulated_depreciation is distinct from p.opening_accumulated_depreciation+p.depreciation_amount
+      or f.id is null
+      or h.source_snapshot->>'asset_id' is distinct from p.asset_id::text
+      or h.source_snapshot->>'period_code' is distinct from p.period_code
+      or h.source_snapshot->'opening_accumulated_depreciation' is distinct from to_jsonb(p.opening_accumulated_depreciation)
+      or h.source_snapshot->'depreciation_amount' is distinct from to_jsonb(p.depreciation_amount)
+      then 'receipt_mismatch'
+    when not exists (
+      select 1 from public.onexa_posting_registry r
+      where r.journal_id=h.id and r.tenant_id=p.tenant_id and r.legal_entity_id=p.legal_entity_id
+        and r.source_document_type='depreciation_run'
+        and r.source_document_id=p.asset_id::text||':'||p.period_code and r.source_revision=p.source_revision
+        and r.idempotency_key=concat_ws(':','onexa-posting-v1',p.tenant_id,p.legal_entity_id::text,
+          'depreciation_run',p.asset_id::text||':'||p.period_code,p.source_revision::text)
+    ) then 'registry_mismatch'
+    when nullif(h.source_snapshot->>'expense_account_code','') is null
+      or nullif(h.source_snapshot->>'accumulated_account_code','') is null
+      then 'historical_mapping_unverified'
+    when h.source_snapshot->>'expense_account_code'=h.source_snapshot->>'accumulated_account_code'
+      or (select count(*) from public.onexa_journal_lines l where l.journal_id=h.id)<>2
+      or not exists(select 1 from public.onexa_journal_lines l where l.journal_id=h.id
+        and l.tenant_id=p.tenant_id and l.line_number=1
+        and l.account_code=h.source_snapshot->>'expense_account_code'
+        and l.debit=p.depreciation_amount and l.credit=0
+        and l.dimensions->>'asset'=p.asset_id::text and l.dimensions->>'legalEntity'=p.legal_entity_id::text
+        and l.dimensions->>'branch'=p.branch_id::text)
+      or not exists(select 1 from public.onexa_journal_lines l where l.journal_id=h.id
+        and l.tenant_id=p.tenant_id and l.line_number=2
+        and l.account_code=h.source_snapshot->>'accumulated_account_code'
+        and l.debit=0 and l.credit=p.depreciation_amount
+        and l.dimensions->>'asset'=p.asset_id::text and l.dimensions->>'legalEntity'=p.legal_entity_id::text
+        and l.dimensions->>'branch'=p.branch_id::text)
+      then 'line_mismatch'
+    else 'verified' end evidence_status
+from public.onexa_asset_depreciation_postings p
+left join public.onexa_journal_headers h on h.id=p.journal_id and h.tenant_id=p.tenant_id
+  and h.legal_entity_id=p.legal_entity_id
+left join public.onexa_fiscal_periods f on f.id=h.fiscal_period_id and f.tenant_id=p.tenant_id
+  and f.legal_entity_id=p.legal_entity_id and f.period_code=p.period_code
+  and p.accounting_date between f.starts_on and f.ends_on
+where p.tenant_id=onexa_private.claim_tenant_id() and auth.uid() is not null
+  and onexa_private.is_active_member(auth.uid()) is true
+  and onexa_private.has_module_action(auth.uid(),'assets','read') is true;
+
 create or replace view public.onexa_asset_accounting_reconciliation
 with (security_invoker = true)
 as
@@ -199,17 +257,24 @@ select
     when coalesce(asset.useful_life_years, 0) <= 0 then 'useful_life_required'
     when asset.depreciation_start_date is null then 'depreciation_start_required'
     when asset.depreciation_method <> 'straight_line' then 'unsupported_method'
-    when abs(
-      coalesce(asset.accumulated_depreciation, 0)
-      - (asset.opening_accumulated_depreciation + coalesce(posting.gate38_depreciation, 0))
-    ) > 0.01 then 'register_mismatch'
-    when coalesce(asset.net_book_value, 0) <= asset.salvage_value + 0.01 then 'fully_depreciated'
+    when exists(select 1 from public.onexa_asset_depreciation_receipt_evidence e
+      where e.tenant_id=asset.tenant_id and e.asset_id=asset.id and e.evidence_status<>'verified')
+      then 'ledger_receipt_unverified'
+    when coalesce(asset.accumulated_depreciation, 0)
+      <> asset.opening_accumulated_depreciation + coalesce(posting.gate38_depreciation, 0)
+      or asset.net_book_value is distinct from asset.cost-coalesce(asset.accumulated_depreciation,0)
+      or coalesce(asset.accumulated_depreciation,0)>asset.cost-asset.salvage_value
+      then 'register_mismatch'
+    when coalesce(asset.net_book_value, 0) <= asset.salvage_value then 'fully_depreciated'
     else 'ready'
   end as reconciliation_status
 from public.fixed_assets asset
 left join posting_totals posting
   on posting.tenant_id = asset.tenant_id
- and posting.asset_id = asset.id;
+ and posting.asset_id = asset.id
+where asset.tenant_id=onexa_private.claim_tenant_id() and auth.uid() is not null
+  and onexa_private.is_active_member(auth.uid()) is true
+  and onexa_private.has_module_action(auth.uid(),'assets','read') is true;
 
 create or replace view public.onexa_asset_posting_configuration_gaps
 with (security_invoker = true)
@@ -261,11 +326,13 @@ begin
   if _actor is null or nullif(_tenant_id, '') is null then
     raise exception 'ONEXA_AUTHENTICATED_TENANT_REQUIRED';
   end if;
-  if not onexa_private.has_module_action(_actor, 'assets', 'post') then
+  if onexa_private.has_module_action(_actor, 'assets', 'post') is not true
+    or onexa_private.has_module_action(_actor,'assets','read') is not true
+    or onexa_private.is_active_member(_actor) is not true then
     raise exception 'ONEXA_ASSET_DEPRECIATION_POST_NOT_AUTHORIZED';
   end if;
   if coalesce(btrim(_period_code), '') !~ '^[0-9]{4}-(0[1-9]|1[0-2])$'
-     or to_char(_accounting_date, 'YYYY-MM') <> btrim(_period_code) then
+     or _accounting_date is null or to_char(_accounting_date, 'YYYY-MM') <> btrim(_period_code) then
     raise exception 'ONEXA_ASSET_DEPRECIATION_PERIOD_INVALID';
   end if;
 
@@ -287,7 +354,16 @@ begin
     and asset_id = _asset_id
     and period_code = btrim(_period_code);
   if found then
+    if not exists(select 1 from public.onexa_asset_depreciation_receipt_evidence e
+      where e.tenant_id=_tenant_id and e.asset_id=_asset_id and e.period_code=btrim(_period_code)
+        and e.journal_id=_journal_id and e.accounting_date=_accounting_date and e.evidence_status='verified') then
+      raise exception 'ONEXA_ASSET_DEPRECIATION_RECEIPT_INVALID';
+    end if;
     return _journal_id;
+  end if;
+  if exists(select 1 from public.onexa_asset_depreciation_receipt_evidence e
+    where e.tenant_id=_tenant_id and e.asset_id=_asset_id and e.evidence_status<>'verified') then
+    raise exception 'ONEXA_ASSET_DEPRECIATION_HISTORY_UNVERIFIED';
   end if;
 
   if lower(coalesce(_asset.status, 'active')) <> 'active' then
@@ -337,11 +413,18 @@ begin
     raise exception 'ONEXA_ASSET_DEPRECIATION_OUT_OF_SEQUENCE';
   end if;
 
+  if coalesce(_asset.accumulated_depreciation,0) <> _asset.opening_accumulated_depreciation+
+      (select coalesce(sum(p.depreciation_amount),0) from public.onexa_asset_depreciation_postings p
+       where p.tenant_id=_tenant_id and p.asset_id=_asset_id)
+    or _asset.net_book_value is distinct from _asset.cost-coalesce(_asset.accumulated_depreciation,0)
+    or coalesce(_asset.accumulated_depreciation,0)>_asset.cost-_asset.salvage_value then
+    raise exception 'ONEXA_ASSET_DEPRECIATION_REGISTER_MISMATCH';
+  end if;
   _remaining_amount := round(
     _asset.cost - _asset.salvage_value - coalesce(_asset.accumulated_depreciation, 0),
     4
   );
-  if _remaining_amount <= 0.01 then
+  if _remaining_amount <= 0 then
     raise exception 'ONEXA_FIXED_ASSET_FULLY_DEPRECIATED';
   end if;
 
@@ -367,7 +450,7 @@ begin
     and legal_entity_id = _asset.legal_entity_id
     and account_role = 'accumulated_depreciation'
     and is_active = true;
-  if _expense_account is null or _accumulated_account is null then
+  if _expense_account is null or _accumulated_account is null or _expense_account=_accumulated_account then
     raise exception 'ONEXA_ASSET_DEPRECIATION_ACCOUNT_MAPPING_REQUIRED';
   end if;
 
@@ -394,6 +477,8 @@ begin
       'salvage_value', _asset.salvage_value,
       'opening_accumulated_depreciation', coalesce(_asset.accumulated_depreciation, 0),
       'depreciation_amount', _depreciation_amount,
+      'expense_account_code', _expense_account,
+      'accumulated_account_code', _accumulated_account,
       'posting_contract_version', 'asset-depreciation-v1'
     ),
     _accounting_date => _accounting_date,
@@ -440,6 +525,11 @@ begin
     _closing_accumulated, _closing_nbv, _actor
   );
 
+  if not exists(select 1 from public.onexa_asset_depreciation_receipt_evidence e
+    where e.tenant_id=_tenant_id and e.asset_id=_asset_id and e.period_code=btrim(_period_code)
+      and e.journal_id=_journal_id and e.evidence_status='verified') then
+    raise exception 'ONEXA_ASSET_DEPRECIATION_RECEIPT_INVALID';
+  end if;
   perform set_config('app.onexa_asset_depreciation_write', 'on', true);
   update public.fixed_assets
   set
@@ -457,8 +547,8 @@ revoke all on table public.onexa_asset_depreciation_postings
   from anon, authenticated;
 grant select on table public.onexa_asset_depreciation_postings
   to authenticated;
-grant select on table public.onexa_asset_accounting_reconciliation
-  to authenticated;
+revoke all on public.onexa_asset_depreciation_receipt_evidence,public.onexa_asset_accounting_reconciliation from public,anon,authenticated;
+grant select on public.onexa_asset_depreciation_receipt_evidence,public.onexa_asset_accounting_reconciliation to authenticated;
 grant select on table public.onexa_asset_posting_configuration_gaps
   to authenticated;
 

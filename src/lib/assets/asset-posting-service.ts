@@ -38,6 +38,7 @@ export type AssetAccountingReconciliation = {
     | "useful_life_required"
     | "depreciation_start_required"
     | "unsupported_method"
+    | "ledger_receipt_unverified"
     | "register_mismatch"
     | "fully_depreciated"
     | "ready";

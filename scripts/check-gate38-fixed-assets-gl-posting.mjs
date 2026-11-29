@@ -145,3 +145,5 @@ assert.ok(
 );
 
 console.log("Gate 38 ONEXA fixed-assets/GL posting checks passed ✓");
+
+for(const marker of ["onexa_asset_depreciation_receipt_evidence","historical_mapping_unverified","ledger_receipt_unverified","ONEXA_ASSET_DEPRECIATION_RECEIPT_INVALID","ONEXA_ASSET_DEPRECIATION_HISTORY_UNVERIFIED","ONEXA_ASSET_DEPRECIATION_REGISTER_MISMATCH"]) assert.ok(sql.includes(marker), "Missing depreciation receipt protection: "+marker);
