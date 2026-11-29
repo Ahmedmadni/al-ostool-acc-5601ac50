@@ -9,6 +9,8 @@ import { AccountingIntegrationOverview } from "@/components/accounting/integrati
 import { AccountingOperationsHub } from "@/components/accounting/operations-hub";
 import { AccountingDocumentWorkQueue } from "@/components/accounting/document-work-queue";
 import { ManualJournalPanel } from "@/components/accounting/manual-journal-panel";
+import { B4TrialBalancePanel } from "@/components/accounting/b4-trial-balance-panel";
+import { ONEXA_B4_TRIAL_BALANCE_ENABLED } from "@/lib/runtime-flags";
 import { fmtSAR } from "@/lib/format";
 import {
   Activity,
@@ -249,6 +251,7 @@ function Page() {
             )}
           </Card>
 
+          {ONEXA_B4_TRIAL_BALANCE_ENABLED && <B4TrialBalancePanel />}
           <AccountingIntegrationOverview />
         </section>
       </div>

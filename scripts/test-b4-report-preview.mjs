@@ -1,0 +1,14 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import ts from "typescript";
+const src=readFileSync("src/lib/accounting/b4-trial-balance.ts","utf8");
+const out=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {validateB4TrialBalance:validate}=await import("data:text/javascript;base64,"+Buffer.from(out).toString("base64"));
+const scope={legalEntityId:"E",period:"2026-12",currency:"SAR"};
+const good={source:"B4_GL",legal_entity_id:"E",period_code:"2026-12",currency:"SAR",starts_on:"2026-12-01",ends_on:"2026-12-31",period_status:"closed",journal_count:2,invalid_journal_count:0,opening_net:"0",movement_debit:"93.25",movement_credit:"93.25",closing_net:"0",accounts:[{account_code:"A",opening:"93.25",movement_debit:"0",movement_credit:"93.25",closing:"0"},{account_code:"B",opening:"-93.25",movement_debit:"93.25",movement_credit:"0",closing:"0"}]};
+assert.equal(validate(good,scope),good);
+for(const bad of [{...good,currency:"USD"},{...good,legal_entity_id:"X"},{...good,invalid_journal_count:1},{...good,movement_credit:"93.24"},{...good,accounts:[good.accounts[0],good.accounts[0]]},{...good,accounts:[]},{...good,accounts:[{...good.accounts[0],closing:"1"},good.accounts[1]]},{...good,movement_debit:93.25}]) assert.throws(()=>validate(bad,scope));
+assert.equal(validate({...good,journal_count:0,accounts:[],movement_debit:"0",movement_credit:"0"},scope).journal_count,0);
+const env=readFileSync(".env.example","utf8");
+assert.ok(env.includes('VITE_ENABLE_ONEXA_B4_TRIAL_BALANCE=""'));
+console.log("B4 report: exact decimal strings, scoped response, reconciled balances, fail-closed preview");

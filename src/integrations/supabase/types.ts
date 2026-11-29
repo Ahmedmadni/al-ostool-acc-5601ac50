@@ -10136,6 +10136,10 @@ export type Database = {
       }
     }
     Functions: {
+      onexa_b4_trial_balance: {
+        Args: { _legal_entity_id: string; _period_code: string; _currency: string }
+        Returns: Json
+      }
       calc_customer_balance: { Args: { _customer_id: string }; Returns: number }
       calc_vendor_balance: { Args: { _vendor_id: string }; Returns: number }
       can_delete_master: { Args: { _user_id: string }; Returns: boolean }
