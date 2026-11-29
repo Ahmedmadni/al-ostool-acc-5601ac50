@@ -42,6 +42,17 @@ for (const marker of [
   "l.tenant_id = payroll.tenant_id",
   "posted_gl.state = 'reversed'",
 ]) assert.ok(sql.includes(marker), "Payroll read-only B4 GL receipt verification missing: "+marker);
+for (const marker of [
+  "payroll.employees_count = 0",
+  "payroll.missing_cost_line_count > 0",
+  "payroll.mismatched_cost_line_count > 0",
+  "cost.id is null",
+]) assert.ok(sql.includes(marker), "Per-line payroll cost verification missing: "+marker);
+for (const marker of [
+  "G37_VIEW_ACCEPTED_OFFSETTING_COST_ERRORS",
+  "G37_VIEW_ACCEPTED_MASKED_MISSING_COST",
+  "G37_MASKED_MISSING_COST_ACCEPTED",
+]) assert.ok(realB4Integration.includes(marker), "Per-line cost regression missing: "+marker);
 assert.ok(!sql.includes("  payroll.*,"), "Do not reorder an existing view using payroll.* during CREATE OR REPLACE VIEW");
 for (const marker of [
   "G37_POSTED_JOURNAL_NOT_ACTUALLY_RECONCILED",

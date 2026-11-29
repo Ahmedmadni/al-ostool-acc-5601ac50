@@ -95,6 +95,16 @@ with payroll as (
       line.late_deduction, line.gosi_employer
     ) <> 0)::integer as expected_cost_line_count,
     count(cost.id)::integer as cost_line_count,
+    count(line.id) filter (where cost.id is null and public.hr_payroll_employer_cost(
+      line.gross_salary, line.overtime, line.unpaid_leave_deduction,
+      line.sick_leave_deduction, line.absence_deduction,
+      line.late_deduction, line.gosi_employer
+    ) <> 0)::integer as missing_cost_line_count,
+    count(cost.id) filter (where cost.amount is distinct from public.hr_payroll_employer_cost(
+      line.gross_salary, line.overtime, line.unpaid_leave_deduction,
+      line.sick_leave_deduction, line.absence_deduction,
+      line.late_deduction, line.gosi_employer
+    ))::integer as mismatched_cost_line_count,
     coalesce(sum(cost.amount), 0) as cost_ledger_amount
   from public.hr_payroll_runs run
   left join public.hr_payroll_lines line
@@ -121,8 +131,10 @@ select
   case
     when payroll.payroll_status not in ('approved', 'paid') then 'not_approved'
     when public.hr_payroll_attendance_is_stale(payroll.payroll_run_id) then 'attendance_stale'
-    when payroll.cost_line_count <> payroll.expected_cost_line_count then 'cost_sync_pending'
-    when payroll.cost_ledger_amount <> payroll.employer_cost then 'cost_value_mismatch'
+    when payroll.employees_count = 0 or payroll.missing_cost_line_count > 0
+      or payroll.cost_line_count <> payroll.expected_cost_line_count then 'cost_sync_pending'
+    when payroll.mismatched_cost_line_count > 0
+      or payroll.cost_ledger_amount <> payroll.employer_cost then 'cost_value_mismatch'
     when posting.payroll_run_id is null then 'not_posted'
     when posting.journal_id is null or posted_gl.id is null then 'journal_missing'
     when posted_gl.state = 'reversed' then 'journal_reversed'
@@ -328,7 +340,24 @@ begin
     and cost.meta->>'payroll_line_id' = line.id::text
   where line.run_id = _payroll_run_id and line.tenant_id = _tenant_id;
 
-  if _actual_cost_count <> _expected_cost_count then
+  -- A zero-cost receipt cannot substitute for a missing nonzero-cost line.
+  if _actual_cost_count <> _expected_cost_count or exists (
+    select 1
+    from public.hr_payroll_lines line
+    left join public.cost_entries cost
+      on cost.id = line.cost_entry_id
+      and cost.tenant_id = _tenant_id
+      and cost.project_id is not distinct from line.project_id
+      and cost.meta->>'source' = 'hr_payroll'
+      and cost.meta->>'payroll_line_id' = line.id::text
+    where line.run_id = _payroll_run_id and line.tenant_id = _tenant_id
+      and cost.id is null
+      and public.hr_payroll_employer_cost(
+        line.gross_salary, line.overtime, line.unpaid_leave_deduction,
+        line.sick_leave_deduction, line.absence_deduction,
+        line.late_deduction, line.gosi_employer
+      ) <> 0
+  ) then
     raise exception 'ONEXA_PAYROLL_COST_SYNC_REQUIRED';
   end if;
   if _cost_ledger_amount <> _employer_cost then
