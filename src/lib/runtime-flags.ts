@@ -138,3 +138,7 @@ export const ONEXA_B4_TRIAL_BALANCE_ENABLED =
 // Read-only fiscal diagnostics, independently disabled until Staging acceptance.
 export const ONEXA_B4_CLOSE_DIAGNOSTIC_ENABLED = ONEXA_B4_TRIAL_BALANCE_ENABLED &&
   import.meta.env.VITE_ENABLE_ONEXA_B4_CLOSE_DIAGNOSTIC === "true";
+
+// Independent, read-only/manual control-account comparison; disabled pending UAT.
+export const ONEXA_B4_CONTROL_COMPARISON_ENABLED = ONEXA_B4_TRIAL_BALANCE_ENABLED &&
+  import.meta.env.VITE_ENABLE_ONEXA_B4_CONTROL_COMPARISON === "true";

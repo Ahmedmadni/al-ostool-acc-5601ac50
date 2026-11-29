@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 26 continuation: default-off manual control-account comparison from verified B4 closing amounts and explicit current entity role mappings. Missing/ambiguous mapping or absent GL row is unavailable, not zero. User must confirm external scope/reference; exact signed comparison and Excel export never certify reconciliation. Legacy bank_statements, aging_buckets, supplier_balances and trial_balance_entries lack entity/currency dimensions, so no automatic cross-source join. Current role mappings are not historic effective-date evidence; Staging must verify mapping history and scope. No writes. CI pending.
+
 - [ ] November 29 Phase 26 source-only: default-off read-only close diagnostic panel, explicit scoped request and exact response counter/authorization validation, errors instead of false zero, export diagnostic metadata and unresolved manual reconciliation checklist. Never exposes a close action or certification. CI pending; Staging required.
 
 - [x] November 29 Phase 25 source-only (#124, CI 5/5): read-only close diagnostic by tenant/entity/period inspects all posted currencies, pending native business and manual journal backlog, receipt linkage, manual journal date/period mapping, earlier open and overlapping fiscal periods. Observed checks clear is never close authorization; opening balances, source coverage, reconciliation, tax, cutoff and entity RBAC require independent Staging review. No close command or production change. CI pending.
