@@ -148,6 +148,8 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_count_review_REVIEW_ONLY.sql
       - name: Compile shortage adjustment journal preview (no posting)
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_shortage_adjustment_preview_REVIEW_ONLY.sql
+      - name: Compile independent excess valuation review
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_excess_valuation_REVIEW_ONLY.sql
       - name: Verify weighted-average stock value and exact movement receipts
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate65-inventory-integrity-smoke.sql
       - name: Extend disposable invoice receipt parents
