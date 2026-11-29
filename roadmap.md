@@ -1,6 +1,8 @@
 # ONEXA development acceptance
 
-- [ ] November 29 Phase 31: read-only shortage journal preview from independently reviewed count evidence, recheck current stock, open period and explicit expense account plus active inventory mapping. No excess valuation guessed, no approval/posting/stock update. Correct canonical server app_metadata.onexa_tenant_id in B4 and count screens. CI and restored Staging pending; accounting date currently UTC count-date floor (local accounting calendar requires confirmation).
+- [ ] November 29 Phase 32: gated shortage journal UI, independently reviewed shortage only, server finance-create capability, open period and explicit active expense-account lookup, exact scoped journal validation and Excel preview export. No saved adjustment, posting, or excess valuation. CI and actual Staging pending.
+
+- [x] November 29 Phase 31 (#130, CI 5/5): read-only shortage journal preview from independently reviewed count evidence, recheck current stock, open period and explicit expense account plus active inventory mapping. No excess valuation guessed, no approval/posting/stock update. Correct canonical server app_metadata.onexa_tenant_id in B4 and count screens. CI and restored Staging pending; accounting date currently UTC count-date floor (local accounting calendar requires confirmation).
 
 - [x] November 29 Phase 30 continuation: default-off scoped count review UI with server capability hints, explicit consent per validated preview, submit to review RPC, distinct reviewer, final decision note, exact evidence validation and last-100 visible review export. Mutation RPCs recheck permissions and stale stock. No physical certification, valuation acceptance or adjustment posting. CI and restored Staging pending.
 

@@ -126,7 +126,8 @@ as $permissions$
  )
  select jsonb_build_object('read',can_read,
  'submit',can_read and onexa_private.has_module_action(auth.uid(),'inventory','create') is true,
- 'decide',can_read and onexa_private.has_module_action(auth.uid(),'finance','approve') is true)
+ 'decide',can_read and onexa_private.has_module_action(auth.uid(),'finance','approve') is true,
+ 'draft',can_read and onexa_private.has_module_action(auth.uid(),'finance','create') is true)
  from allowed;
 $permissions$;
 revoke all on function public.onexa_inventory_count_review_permissions() from public,anon,authenticated;
