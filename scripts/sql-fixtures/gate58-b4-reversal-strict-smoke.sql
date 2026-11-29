@@ -18,6 +18,21 @@ begin
 end;
 $expect$;
 
+-- Test-only interception of a newly published contra line: preserves
+-- totals but returns a corrupt account code. Installed only in a subtransaction.
+create function pg_temp.corrupt_new_reversal_line()
+returns trigger language plpgsql as $corrupt$
+begin
+  if new.line_number=1 and exists (
+    select 1 from public.onexa_journal_headers
+    where id=new.journal_id and source_document_type='journal_reversal'
+  ) then
+    new.account_code := '9999';
+  end if;
+  return new;
+end;
+$corrupt$;
+
 do $strict_reverse$
 declare
  _entity constant uuid := 'a0000000-0000-4000-8000-000000000001';
@@ -42,6 +57,42 @@ begin
      jsonb_build_object('account_code','2100','debit',0,'credit',93.25)
    )
  );
+ -- A first reversal into a closed period must not change the original.
+ begin
+   update public.onexa_fiscal_periods set status='closed'
+   where tenant_id='tenant-smoke-A' and legal_entity_id=_entity and period_code='2026-12';
+   perform public.onexa_reverse_journal(_original,date '2026-12-01','2026-12','confirmed reason');
+   raise exception 'B4_FIRST_REVERSAL_CLOSED_PERIOD_ACCEPTED';
+ exception when others then
+   if sqlerrm<>'ONEXA_PERIOD_NOT_OPEN' then raise; end if;
+ end;
+ begin
+   update public.onexa_journal_lines set tenant_id='tenant-smoke-B'
+   where journal_id=_original and line_number=1;
+   perform public.onexa_reverse_journal(_original,date '2026-12-01','2026-12','confirmed reason');
+   raise exception 'B4_FIRST_REVERSAL_FOREIGN_LINE_ACCEPTED';
+ exception when others then
+   if sqlerrm<>'ONEXA_B4_REVERSAL_SOURCE_TENANT_MISMATCH' then raise; end if;
+ end;
+ begin
+   create trigger fixture_corrupt_new_reversal_line before insert on public.onexa_journal_lines
+   for each row execute function pg_temp.corrupt_new_reversal_line();
+   perform public.onexa_reverse_journal(_original,date '2026-12-01','2026-12','confirmed reason');
+   raise exception 'B4_FIRST_REVERSAL_WRONG_ACCOUNT_ACCEPTED';
+ exception when others then
+   if sqlerrm<>'ONEXA_B4_REVERSAL_RECEIPT_INVALID' then raise; end if;
+ end;
+ if not exists (select 1 from public.onexa_journal_headers
+      where id=_original and state='posted' and reversal_journal_id is null)
+   or exists (select 1 from public.onexa_journal_headers
+      where source_document_type='journal_reversal' and source_document_id=_original::text)
+   or exists (select 1 from public.onexa_posting_registry
+      where source_document_type='journal_reversal' and source_document_id=_original::text)
+   or exists (select 1 from public.onexa_workspace_audit_events
+      where entity_id=_original::text and action='journal_reversed') then
+   raise exception 'B4_FIRST_REVERSAL_DENIAL_NOT_ATOMIC';
+ end if;
+
  _reversal:=public.onexa_reverse_journal(
    _original,date '2026-12-01','2026-12','confirmed reason'
  );
@@ -152,6 +203,24 @@ begin
    raise exception 'B4_GL_LINE_TOTALS_DIVERGE_FROM_HEADERS_CONFIRMED';
  exception when others then
    if sqlerrm<>'B4_GL_LINE_TOTALS_DIVERGE_FROM_HEADERS_CONFIRMED' then raise; end if;
+ end;
+
+ begin
+   update public.onexa_posting_registry set idempotency_key=idempotency_key || ':wrong'
+   where journal_id=_reversal;
+   perform pg_temp.expect_reverse_conflict(
+     _original,date '2026-12-01','2026-12','confirmed reason');
+   raise exception 'B4_REVERSAL_WRONG_REGISTRY_CONFIRMED';
+ exception when others then
+   if sqlerrm<>'B4_REVERSAL_WRONG_REGISTRY_CONFIRMED' then raise; end if;
+ end;
+ begin
+   delete from public.onexa_posting_registry where journal_id=_reversal;
+   perform pg_temp.expect_reverse_conflict(
+     _original,date '2026-12-01','2026-12','confirmed reason');
+   raise exception 'B4_REVERSAL_MISSING_REGISTRY_CONFIRMED';
+ exception when others then
+   if sqlerrm<>'B4_REVERSAL_MISSING_REGISTRY_CONFIRMED' then raise; end if;
  end;
 
  if (select count(*) from public.onexa_journal_headers

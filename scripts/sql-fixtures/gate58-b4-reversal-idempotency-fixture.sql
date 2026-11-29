@@ -72,6 +72,23 @@ begin
         and reversal.currency = v_original.currency
         and reversal.total_debit = v_original.total_credit
         and reversal.total_credit = v_original.total_debit
+        and exists (
+          select 1 from public.onexa_posting_registry registry
+          where registry.journal_id = reversal.id
+            and registry.tenant_id = v_original.tenant_id
+            and registry.legal_entity_id = v_original.legal_entity_id
+            and registry.source_document_type = 'journal_reversal'
+            and registry.source_document_id = v_original.id::text
+            and registry.source_revision = 1
+            and registry.idempotency_key = concat_ws(':','onexa-posting-v1',
+              v_original.tenant_id,v_original.legal_entity_id::text,
+              'journal_reversal',v_original.id::text,'1')
+        )
+        and not exists (
+          select 1 from public.onexa_journal_lines foreign_line
+          where foreign_line.journal_id in (v_original.id,reversal.id)
+            and foreign_line.tenant_id is distinct from v_original.tenant_id
+        )
         and reversal.source_snapshot = jsonb_build_object(
           'reversal_of', v_original.id, 'reason', _reason
         )
@@ -121,8 +138,29 @@ begin
     return v_original.reversal_journal_id;
   end if;
 
-  if v_original.state <> 'posted' then
+  if v_original.state <> 'posted' or v_original.reversal_journal_id is not null then
     raise exception 'ONEXA_JOURNAL_NOT_REVERSIBLE';
+  end if;
+
+  -- Prevent a concurrent period close until the new reversal commits.
+  -- Identical historical retries have already returned above.
+  perform 1 from public.onexa_fiscal_periods period
+  where period.tenant_id = v_original.tenant_id
+    and period.legal_entity_id = v_original.legal_entity_id
+    and period.period_code = _period_code
+    and period.status = 'open'
+    and _accounting_date between period.starts_on and period.ends_on
+  for share;
+  if not found then
+    raise exception 'ONEXA_PERIOD_NOT_OPEN';
+  end if;
+
+  if exists (
+    select 1 from public.onexa_journal_lines foreign_line
+    where foreign_line.journal_id = v_original.id
+      and foreign_line.tenant_id is distinct from v_original.tenant_id
+  ) then
+    raise exception 'ONEXA_B4_REVERSAL_SOURCE_TENANT_MISMATCH';
   end if;
 
   select jsonb_agg(
@@ -143,7 +181,8 @@ begin
   )
   into v_lines
   from public.onexa_journal_lines l
-  where l.journal_id = v_original.id;
+  where l.journal_id = v_original.id
+    and l.tenant_id = v_original.tenant_id;
 
   v_reversal_id := onexa_private.post_journal(
     v_original.legal_entity_id,
@@ -191,6 +230,34 @@ begin
       and reversal.currency = v_original.currency
       and reversal.total_debit = v_original.total_credit
       and reversal.total_credit = v_original.total_debit
+      and period.status = 'open'
+      and exists (
+        select 1 from public.onexa_posting_registry registry
+        where registry.journal_id = reversal.id
+          and registry.tenant_id = v_original.tenant_id
+          and registry.legal_entity_id = v_original.legal_entity_id
+          and registry.source_document_type = 'journal_reversal'
+          and registry.source_document_id = v_original.id::text
+          and registry.source_revision = 1
+          and registry.idempotency_key = concat_ws(':','onexa-posting-v1',
+            v_original.tenant_id,v_original.legal_entity_id::text,
+            'journal_reversal',v_original.id::text,'1')
+      )
+      and not exists (
+        select 1 from public.onexa_journal_lines foreign_line
+        where foreign_line.journal_id in (v_original.id,reversal.id)
+          and foreign_line.tenant_id is distinct from v_original.tenant_id
+      )
+      and (
+        select coalesce(jsonb_agg(jsonb_build_object(
+          'account_code', line.account_code, 'debit', line.debit,
+          'credit', line.credit, 'description', line.description,
+          'dimensions', line.dimensions
+        ) order by line.line_number), '[]'::jsonb)
+        from public.onexa_journal_lines line
+        where line.journal_id = reversal.id
+          and line.tenant_id = v_original.tenant_id
+      ) = v_lines
       and reversal.source_snapshot = jsonb_build_object(
         'reversal_of', v_original.id, 'reason', _reason
       )

@@ -387,6 +387,20 @@ for (const marker of [
  "and line.tenant_id = v_original.tenant_id",
  "order by line.line_number",
 ]) assert.ok(b4ReverseReview.includes(marker), `B4 reverse historical receipt guard missing: ${marker}`);
+for (const marker of [
+ "ONEXA_B4_REVERSAL_SOURCE_TENANT_MISMATCH",
+ "registry.idempotency_key = concat_ws",
+ "for share;",
+ ") = v_lines",
+]) assert.ok(b4ReverseReview.includes(marker), "First reversal receipt/period guard missing: "+marker);
+for (const marker of [
+ "B4_FIRST_REVERSAL_CLOSED_PERIOD_ACCEPTED",
+ "B4_FIRST_REVERSAL_FOREIGN_LINE_ACCEPTED",
+ "B4_FIRST_REVERSAL_WRONG_ACCOUNT_ACCEPTED",
+ "B4_FIRST_REVERSAL_DENIAL_NOT_ATOMIC",
+ "B4_REVERSAL_WRONG_REGISTRY_CONFIRMED",
+ "B4_REVERSAL_MISSING_REGISTRY_CONFIRMED",
+]) assert.ok(b4ReverseStrict.includes(marker), "Reversal negative regression missing: "+marker);
 assert.ok(sql.includes("ONEXA_MANUAL_JOURNAL_REVERSAL_REPLAY_CONFLICT") &&
  sql.includes("reversal.source_snapshot = jsonb_build_object(") &&
  sql.includes("original.reversal_journal_id = reversal.id") &&
