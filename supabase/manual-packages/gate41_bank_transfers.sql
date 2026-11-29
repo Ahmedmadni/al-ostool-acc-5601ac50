@@ -90,7 +90,10 @@ select document.id as document_id, document.tenant_id, document.legal_entity_id,
   case when document.status <> 'posted' then 'not_posted'
        when document.posted_journal_id is distinct from posting.journal_id then 'journal_mismatch'
        when journal.id is null then 'journal_reversed_or_missing'
-       when journal.source_document_type is distinct from 'bank_transfer'
+       when journal.source_revision is distinct from document.revision
+         or posting.source_revision is distinct from document.revision
+         or journal.accounting_date is distinct from document.accounting_date
+         or journal.source_document_type is distinct from 'bank_transfer'
          or journal.source_document_id is distinct from document.id::text
          or journal.total_debit is distinct from document.gross_total
          or journal.total_credit is distinct from document.gross_total
@@ -102,6 +105,39 @@ select document.id as document_id, document.tenant_id, document.legal_entity_id,
          or destination.legal_entity_id is distinct from document.legal_entity_id
          or source.branch_id is distinct from document.branch_id
          or destination.branch_id is distinct from document.branch_id then 'account_scope_mismatch'
+       when source.account_code = destination.account_code
+         or source.currency is distinct from document.currency
+         or destination.currency is distinct from document.currency
+         or document.source_snapshot->>'source_account_id' is distinct from source.id::text
+         or document.source_snapshot->>'destination_account_id' is distinct from destination.id::text
+         then 'account_identity_mismatch'
+       when not exists (
+         select 1 from public.onexa_posting_registry r
+         where r.journal_id=journal.id and r.tenant_id=document.tenant_id
+           and r.legal_entity_id=document.legal_entity_id
+           and r.source_document_type='bank_transfer' and r.source_document_id=document.id::text
+           and r.source_revision=document.revision
+           and r.idempotency_key=concat_ws(':','onexa-posting-v1',document.tenant_id,
+             document.legal_entity_id::text,'bank_transfer',document.id::text,document.revision::text)
+       ) then 'registry_mismatch'
+       when (select count(*) from public.onexa_journal_lines l where l.journal_id=journal.id)<>2
+         or not exists (
+           select 1 from public.onexa_journal_lines l where l.journal_id=journal.id
+             and l.tenant_id=document.tenant_id and l.line_number=1
+             and l.account_code=destination.account_code
+             and l.debit=document.gross_total and l.credit=0
+             and l.dimensions->>'legalEntity'=document.legal_entity_id::text
+             and l.dimensions->>'branch'=document.branch_id::text
+             and l.dimensions->>'bankAccount'=destination.id::text
+         ) or not exists (
+           select 1 from public.onexa_journal_lines l where l.journal_id=journal.id
+             and l.tenant_id=document.tenant_id and l.line_number=2
+             and l.account_code=source.account_code
+             and l.debit=0 and l.credit=document.gross_total
+             and l.dimensions->>'legalEntity'=document.legal_entity_id::text
+             and l.dimensions->>'branch'=document.branch_id::text
+             and l.dimensions->>'bankAccount'=source.id::text
+         ) then 'journal_line_mismatch'
        else 'reconciled' end as reconciliation_status
 from public.onexa_business_documents document
 left join public.onexa_bank_transfer_postings posting
@@ -117,7 +153,10 @@ left join public.onexa_treasury_accounts source on source.id = posting.source_ac
   and source.tenant_id = document.tenant_id
 left join public.onexa_treasury_accounts destination on destination.id = posting.destination_account_id
   and destination.tenant_id = document.tenant_id
-where document.document_type = 'bank_transfer';
+where document.document_type = 'bank_transfer' and document.module_key='finance'
+  and document.tenant_id=onexa_private.claim_tenant_id()
+  and auth.uid() is not null and onexa_private.is_active_member(auth.uid()) is true
+  and onexa_private.has_module_action(auth.uid(),'finance','read') is true;
 
 create or replace function public.onexa_post_bank_transfer(_document_id uuid, _period_code text)
 returns uuid language plpgsql security definer set search_path = pg_catalog, public as $$
@@ -136,7 +175,9 @@ begin
   if _actor is null or nullif(_tenant, '') is null then
     raise exception 'ONEXA_AUTHENTICATED_TENANT_REQUIRED';
   end if;
-  if not onexa_private.has_module_action(_actor, 'finance', 'post') then
+  if onexa_private.has_module_action(_actor, 'finance', 'post') is not true
+    or onexa_private.has_module_action(_actor,'finance','read') is not true
+    or onexa_private.is_active_member(_actor) is not true then
     raise exception 'ONEXA_BANK_TRANSFER_POST_NOT_AUTHORIZED';
   end if;
   if coalesce(btrim(_period_code), '') !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then
@@ -160,6 +201,14 @@ begin
         and legal_entity_id = _document.legal_entity_id
         and state = 'posted' and reversal_journal_id is null;
     if not found then raise exception 'ONEXA_BANK_TRANSFER_JOURNAL_REVERSED_OR_MISSING'; end if;
+    if not exists(select 1 from public.onexa_bank_transfer_reconciliation r
+      where r.document_id=_document.id and r.tenant_id=_tenant and r.reconciliation_status='reconciled')
+      or not exists(select 1 from public.onexa_journal_headers h
+        join public.onexa_fiscal_periods p on p.id=h.fiscal_period_id
+        where h.id=_journal and p.tenant_id=_tenant and p.legal_entity_id=_document.legal_entity_id
+          and p.period_code=btrim(_period_code) and h.accounting_date between p.starts_on and p.ends_on) then
+      raise exception 'ONEXA_BANK_TRANSFER_RECEIPT_INVALID';
+    end if;
     return _journal;
   end if;
   if _document.status <> 'approved' then raise exception 'ONEXA_DOCUMENT_MUST_BE_APPROVED'; end if;
@@ -254,6 +303,12 @@ begin
       posted_journal_id = _journal, posting_error = null
     where id = _document.id and tenant_id = _tenant and status = 'approved';
   if not found then raise exception 'ONEXA_DOCUMENT_POST_STATUS_UPDATE_FAILED'; end if;
+  -- Verify the actual B4 receipt after inserting the local receipt; any failure
+  -- rolls back the whole transaction, including the GL and registry writes.
+  if not exists(select 1 from public.onexa_bank_transfer_reconciliation r
+    where r.document_id=_document.id and r.tenant_id=_tenant and r.reconciliation_status='reconciled') then
+    raise exception 'ONEXA_BANK_TRANSFER_RECEIPT_INVALID';
+  end if;
   insert into public.onexa_business_document_events
     (tenant_id, document_id, event_type, from_status, to_status, actor_id, event_data)
   values (_tenant, _document.id, 'posting_completed', 'approved', 'posted', _actor,
@@ -266,6 +321,7 @@ revoke all on public.onexa_treasury_accounts from anon, authenticated;
 revoke all on public.onexa_bank_transfer_postings from anon, authenticated;
 grant select on public.onexa_treasury_accounts to authenticated;
 grant select on public.onexa_bank_transfer_postings to authenticated;
+revoke all on public.onexa_bank_transfer_reconciliation from public,anon,authenticated;
 grant select on public.onexa_bank_transfer_reconciliation to authenticated;
 revoke all on function public.onexa_post_bank_transfer(uuid,text) from public, anon;
 grant execute on function public.onexa_post_bank_transfer(uuid,text) to authenticated;

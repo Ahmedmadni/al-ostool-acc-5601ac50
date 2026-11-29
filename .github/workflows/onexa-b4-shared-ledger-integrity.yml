@@ -126,3 +126,7 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate40_supplier_payments.sql
       - name: Verify reversed supplier payment and invalid allocation evidence
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate40-payables-reversal-smoke.sql
+      - name: Compile actual Gate41 bank transfer package
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate41_bank_transfers.sql
+      - name: Verify exact bank transfer receipts and reversal evidence
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate41-bank-transfer-integrity-smoke.sql

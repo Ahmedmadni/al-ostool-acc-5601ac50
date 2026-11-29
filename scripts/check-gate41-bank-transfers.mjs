@@ -51,4 +51,5 @@ assert.match(panel, /today\.getFullYear\(\)/);
 assert.match(panel, /today\.getMonth\(\)/);
 assert.doesNotMatch(panel, /new Date\(\)\.toISOString\(\)\.slice\(0, 10\)/);
 assert.match(postcheck, /journal_reversed_or_missing/);
+for(const marker of ["registry_mismatch","journal_line_mismatch","account_identity_mismatch","ONEXA_BANK_TRANSFER_RECEIPT_INVALID","onexa_private.is_active_member","l.dimensions->>'bankAccount'"]) assert.ok(sql.includes(marker), "Missing receipt validation: "+marker);
 console.log("Gate 41 bank transfer package checks passed");

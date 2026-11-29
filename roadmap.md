@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 27 treasury continuation: Gate41 bank-transfer reconciliation verifies exact tenant/entity/source/revision/date/registry and two GL lines including source/destination account and bank dimensions. Refuse corrupt first receipt and replay, including altered requested period; explicit finance read and active membership. Synthetic actual B4/G41 CI pending. Does not reconcile external bank statements; restored Staging remains HOLD.
+
 - [ ] November 29 Phase 27 continuation: mirror G39 active/reversed/invalid allocation evidence for G40 supplier payments, verify complete allocation sum against settlement receipt and reject corrupt/reversed retry. Both current-state views enforce active tenant membership and module read, preserve historical allocations, and block invalid evidence from releasing balance for another payment. Actual B4/G39/G40 synthetic tests; no hosted activation, historical as-of reports and real RLS still require Staging. CI pending.
 
 - [ ] November 29 Phase 27 source-only: Gate39 current receivable reconciliation and authoritative allocation guard share active/reversed/invalid evidence classification. Reversed receipt restores outstanding amount without deleting allocation history; invalid receipt evidence blocks additional collection. Synthetic actual B4/G39 CI pending; actual parent RLS, source receipt completeness, historical as-of balances and independent Staging acceptance remain required. No hosted changes.
