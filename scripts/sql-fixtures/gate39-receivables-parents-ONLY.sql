@@ -16,3 +16,15 @@ insert into public.fixture_module_grants
 select m.tenant_id,m.user_id,'sales',a.action
 from public.onexa_workspace_memberships m cross join(values('read'),('post')) a(action)
 on conflict do nothing;
+
+-- Minimal synthetic Gate36 posting receipt parent, same disposable database.
+create table public.onexa_purchase_posting_runs(
+ document_id uuid primary key references public.onexa_business_documents(id),
+ tenant_id text not null,legal_entity_id uuid not null,journal_id uuid not null unique,
+ source_revision integer not null,payable_amount numeric(20,4) not null
+);
+grant select on public.onexa_purchase_posting_runs to authenticated;
+insert into public.fixture_module_grants
+select m.tenant_id,m.user_id,'procurement',a.action
+from public.onexa_workspace_memberships m cross join(values('read'),('post')) a(action)
+on conflict do nothing;

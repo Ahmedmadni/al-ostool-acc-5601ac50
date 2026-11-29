@@ -43,6 +43,10 @@ begin
  if not exists(select 1 from public.onexa_customer_receivables_reconciliation where invoice_id=inv and outstanding_amount=100 and collected_amount=0 and reconciliation_status='reconciled')
  or not exists(select 1 from public.onexa_customer_receipt_allocation_evidence where receipt_id=rec and evidence_status='reversed') then
   raise exception 'G39_REVERSED_RECEIPT_NOT_RESTORED'; end if;
+ begin
+  perform public.onexa_post_customer_receipt(rec,'2026-11');
+  raise exception 'G39_REVERSED_RECEIPT_RETRY_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_RECEIPT_RETRY_EVIDENCE_INVALID' then raise; end if; end;
  r2:=public.onexa_post_customer_receipt(rec2,'2026-11');
  if r2=r or not exists(select 1 from public.onexa_customer_receivables_reconciliation where invoice_id=inv and outstanding_amount=0 and reconciliation_status='reconciled')
  or (select count(*) from public.onexa_customer_receipt_allocations where invoice_id=inv)<>2 then
@@ -51,6 +55,12 @@ begin
   update public.onexa_customer_receipt_postings set amount=99 where document_id=rec2;
   if not exists(select 1 from public.onexa_customer_receivables_reconciliation where invoice_id=inv and reconciliation_status='allocation_evidence_invalid') then
    raise exception 'G39_CORRUPT_RECEIPT_ACCEPTED'; end if;
+  raise exception 'G39_FIXTURE_ROLLBACK';
+ exception when others then if sqlerrm<>'G39_FIXTURE_ROLLBACK' then raise; end if; end;
+ begin
+  update public.onexa_customer_receipt_allocations set amount=99 where receipt_id=rec2;
+  if not exists(select 1 from public.onexa_customer_receivables_reconciliation where invoice_id=inv and reconciliation_status='allocation_evidence_invalid') then
+    raise exception 'G39_ALLOCATION_SUM_CORRUPTION_ACCEPTED'; end if;
   raise exception 'G39_FIXTURE_ROLLBACK';
  exception when others then if sqlerrm<>'G39_FIXTURE_ROLLBACK' then raise; end if; end;
  perform set_config('test.tenant_id','tenant-smoke-B',true);

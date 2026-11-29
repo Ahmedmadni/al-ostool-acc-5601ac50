@@ -58,6 +58,10 @@ select a.tenant_id,a.legal_entity_id,a.customer_id,a.invoice_id,a.receipt_id,a.a
   case
     when p.document_id is null or d.id is null or h.id is null or i.id is null
       or p.amount is distinct from d.gross_total
+      or p.amount is distinct from (select sum(x.amount) from public.onexa_customer_receipt_allocations x
+        where x.receipt_id=p.document_id and x.tenant_id=p.tenant_id
+          and x.legal_entity_id=p.legal_entity_id and x.customer_id=p.customer_id)
+      or a.amount<=0
       or p.source_revision is distinct from d.revision
       or d.branch_id is distinct from i.branch_id
       or d.currency is distinct from i.currency
@@ -103,7 +107,8 @@ left join public.onexa_journal_headers h on h.id=p.journal_id
   and h.source_document_type='customer_receipt' and h.source_document_id=p.document_id::text
   and h.source_revision=p.source_revision and h.currency=d.currency
 where a.tenant_id=onexa_private.claim_tenant_id()
-  and auth.uid() is not null and onexa_private.has_module_action(auth.uid(),'sales','read') is true;
+  and auth.uid() is not null and onexa_private.is_active_member(auth.uid()) is true
+  and onexa_private.has_module_action(auth.uid(),'sales','read') is true;
 
 create or replace view public.onexa_customer_receivables_reconciliation
 with (security_invoker = true) as
@@ -135,7 +140,8 @@ left join lateral (
   where a.invoice_id=invoice.id and a.tenant_id=invoice.tenant_id
 ) collected on true
 where invoice.document_type='sales_invoice' and invoice.tenant_id=onexa_private.claim_tenant_id()
-  and auth.uid() is not null and onexa_private.has_module_action(auth.uid(),'sales','read') is true;
+  and auth.uid() is not null and onexa_private.is_active_member(auth.uid()) is true
+  and onexa_private.has_module_action(auth.uid(),'sales','read') is true;
 
 create or replace view public.onexa_customer_receipt_configuration_gaps
 with (security_invoker = true) as
@@ -184,6 +190,12 @@ begin
       where document_id = _receipt.id and tenant_id = _tenant;
     if _journal is distinct from _receipt.posted_journal_id then
       raise exception 'ONEXA_RECEIPT_RETRY_JOURNAL_MISMATCH';
+    end if;
+    if not exists(select 1 from public.onexa_customer_receipt_allocation_evidence a
+      where a.receipt_id=_receipt.id and a.tenant_id=_tenant and a.evidence_status='active')
+      or exists(select 1 from public.onexa_customer_receipt_allocation_evidence a
+      where a.receipt_id=_receipt.id and a.tenant_id=_tenant and a.evidence_status<>'active') then
+      raise exception 'ONEXA_RECEIPT_RETRY_EVIDENCE_INVALID';
     end if;
     return _journal;
   end if;

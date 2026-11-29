@@ -122,3 +122,7 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate39_customer_receipts.sql
       - name: Verify reversed customer receipt restores balance and recollection retains history
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate39-receivables-reversal-smoke.sql
+      - name: Compile actual Gate40 supplier payment and reconciliation package
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate40_supplier_payments.sql
+      - name: Verify reversed supplier payment and invalid allocation evidence
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate40-payables-reversal-smoke.sql

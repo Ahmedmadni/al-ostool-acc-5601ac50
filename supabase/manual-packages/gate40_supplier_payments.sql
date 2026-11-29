@@ -59,61 +59,97 @@ create policy onexa_supplier_payment_allocations_read on public.onexa_supplier_p
     and onexa_private.has_module_action(auth.uid(), 'procurement', 'read')
   );
 
--- Liability reduction must have an immutable posted payment source and a
--- matching B4 journal. A stray allocation or unposted payment cannot suppress AP.
--- The lateral aggregate also avoids multiplying invoices by unrelated allocations.
+-- Current-state payment evidence. Historical allocations are never deleted.
+create or replace view public.onexa_supplier_payment_allocation_evidence
+with (security_invoker = true) as
+select a.tenant_id,a.legal_entity_id,a.vendor_id,a.invoice_id,a.payment_id,a.amount,
+  case
+    when p.document_id is null or d.id is null or h.id is null or i.id is null
+      or p.amount is distinct from d.gross_total
+      or p.amount is distinct from (select sum(x.amount) from public.onexa_supplier_payment_allocations x
+        where x.payment_id=p.document_id and x.tenant_id=p.tenant_id
+          and x.legal_entity_id=p.legal_entity_id and x.vendor_id=p.vendor_id)
+      or a.amount<=0
+      or p.source_revision is distinct from d.revision
+      or d.branch_id is distinct from i.branch_id
+      or d.currency is distinct from i.currency
+      or h.total_debit is distinct from p.amount
+      or h.total_credit is distinct from p.amount
+      or h.accounting_date is distinct from d.accounting_date
+      or d.posted_journal_id is distinct from p.journal_id
+      or not exists (
+        select 1 from public.onexa_posting_registry r
+        where r.journal_id=h.id and r.tenant_id=h.tenant_id
+          and r.legal_entity_id=h.legal_entity_id and r.source_document_type=h.source_document_type
+          and r.source_document_id=h.source_document_id and r.source_revision=h.source_revision
+          and r.idempotency_key=concat_ws(':','onexa-posting-v1',h.tenant_id,h.legal_entity_id::text,h.source_document_type,h.source_document_id,h.source_revision::text)
+      ) then 'invalid'
+    when h.state='posted' and h.reversal_journal_id is null and d.status='posted' then 'active'
+    when h.state='reversed' and d.status in ('posted','reversed') and exists (
+      select 1 from public.onexa_journal_headers rev
+      join public.onexa_posting_registry rr on rr.journal_id=rev.id
+        and rr.tenant_id=rev.tenant_id and rr.legal_entity_id=rev.legal_entity_id
+        and rr.source_document_type=rev.source_document_type and rr.source_document_id=rev.source_document_id
+        and rr.source_revision=rev.source_revision
+        and rr.idempotency_key=concat_ws(':','onexa-posting-v1',rev.tenant_id,rev.legal_entity_id::text,rev.source_document_type,rev.source_document_id,rev.source_revision::text)
+      where rev.id=h.reversal_journal_id and rev.reversal_of_id=h.id
+        and rev.tenant_id=h.tenant_id and rev.legal_entity_id=h.legal_entity_id
+        and rev.currency=h.currency and rev.state='posted' and rev.reversal_journal_id is null
+        and rev.source_document_type='journal_reversal' and rev.source_document_id=h.id::text
+        and rev.source_revision=1 and rev.total_debit=h.total_credit and rev.total_credit=h.total_debit
+    ) then 'reversed'
+    else 'invalid'
+  end as evidence_status
+from public.onexa_supplier_payment_allocations a
+left join public.onexa_supplier_payment_postings p on p.document_id=a.payment_id
+  and p.tenant_id=a.tenant_id and p.legal_entity_id=a.legal_entity_id and p.vendor_id=a.vendor_id
+left join public.onexa_business_documents d on d.id=p.document_id
+  and d.tenant_id=p.tenant_id and d.legal_entity_id=p.legal_entity_id
+  and d.party_id=p.vendor_id and d.party_type='vendor'
+  and d.document_type='supplier_payment' and d.module_key='procurement'
+left join public.onexa_business_documents i on i.id=a.invoice_id
+  and i.tenant_id=a.tenant_id and i.legal_entity_id=a.legal_entity_id
+  and i.party_id=a.vendor_id and i.party_type='vendor' and i.document_type='purchase_invoice'
+left join public.onexa_journal_headers h on h.id=p.journal_id
+  and h.tenant_id=p.tenant_id and h.legal_entity_id=p.legal_entity_id
+  and h.source_document_type='supplier_payment' and h.source_document_id=p.document_id::text
+  and h.source_revision=p.source_revision and h.currency=d.currency
+where a.tenant_id=onexa_private.claim_tenant_id()
+  and auth.uid() is not null and onexa_private.is_active_member(auth.uid()) is true
+  and onexa_private.has_module_action(auth.uid(),'procurement','read') is true;
+
 create or replace view public.onexa_supplier_payables_reconciliation
 with (security_invoker = true) as
 select invoice.id as invoice_id, invoice.tenant_id, invoice.legal_entity_id,
   invoice.branch_id, invoice.party_id as vendor_id, invoice.document_number,
   invoice.currency, invoice.due_date, invoice.gross_total as invoiced_amount,
-  coalesce(paid.paid_amount, 0)::numeric(20,4) as paid_amount,
-  (invoice.gross_total - coalesce(paid.paid_amount, 0))::numeric(20,4) as outstanding_amount,
+  coalesce(paid.amount,0)::numeric(20,4) as paid_amount,
+  (invoice.gross_total-coalesce(paid.amount,0))::numeric(20,4) as outstanding_amount,
   case when invoice.status <> 'posted' then 'invoice_not_posted'
-       when invoice.posted_journal_id is distinct from purchase_run.journal_id then 'invoice_journal_mismatch'
-       when invoice_journal.id is null then 'invoice_journal_reversed_or_missing'
-       when coalesce(paid.paid_amount, 0) > invoice.gross_total + 0.01 then 'overallocated'
+       when purchase_run.journal_id is null or invoice.posted_journal_id is distinct from purchase_run.journal_id then 'invoice_journal_mismatch'
+       when journal.id is null then 'invoice_journal_reversed_or_missing'
+       when paid.invalid_count>0 then 'allocation_evidence_invalid'
+       when coalesce(paid.amount,0)>invoice.gross_total then 'overallocated'
        else 'reconciled' end as reconciliation_status
 from public.onexa_business_documents invoice
-left join public.onexa_purchase_posting_runs purchase_run
-  on purchase_run.document_id = invoice.id
- and purchase_run.tenant_id = invoice.tenant_id
-left join public.onexa_journal_headers invoice_journal
-  on invoice_journal.id = invoice.posted_journal_id
- and invoice_journal.tenant_id = invoice.tenant_id
- and invoice_journal.legal_entity_id = invoice.legal_entity_id
- and invoice_journal.state = 'posted'
- and invoice_journal.reversal_journal_id is null
+left join public.onexa_purchase_posting_runs purchase_run on purchase_run.document_id=invoice.id
+  and purchase_run.tenant_id=invoice.tenant_id and purchase_run.legal_entity_id=invoice.legal_entity_id
+  and purchase_run.source_revision=invoice.revision and purchase_run.payable_amount=invoice.gross_total
+left join public.onexa_journal_headers journal on journal.id=invoice.posted_journal_id
+  and journal.tenant_id=invoice.tenant_id and journal.legal_entity_id=invoice.legal_entity_id
+  and journal.source_document_type='purchase_invoice' and journal.source_document_id=invoice.id::text
+  and journal.source_revision=invoice.revision and journal.currency=invoice.currency
+  and journal.accounting_date=invoice.accounting_date
+  and journal.state='posted' and journal.reversal_journal_id is null
 left join lateral (
-  select coalesce(sum(allocation.amount), 0) as paid_amount
-  from public.onexa_supplier_payment_allocations allocation
-  join public.onexa_supplier_payment_postings posted_payment
-    on posted_payment.document_id = allocation.payment_id
-   and posted_payment.tenant_id = allocation.tenant_id
-   and posted_payment.legal_entity_id = allocation.legal_entity_id
-   and posted_payment.vendor_id = allocation.vendor_id
-  join public.onexa_journal_headers payment_journal
-    on payment_journal.id = posted_payment.journal_id
-   and payment_journal.tenant_id = posted_payment.tenant_id
-   and payment_journal.legal_entity_id = posted_payment.legal_entity_id
-   and payment_journal.state = 'posted'
-   and payment_journal.reversal_journal_id is null
-  join public.onexa_business_documents payment_document
-    on payment_document.id = posted_payment.document_id
-   and payment_document.tenant_id = posted_payment.tenant_id
-   and payment_document.legal_entity_id = posted_payment.legal_entity_id
-   and payment_document.party_type = 'vendor'
-   and payment_document.party_id = posted_payment.vendor_id
-   and payment_document.document_type = 'supplier_payment'
-   and payment_document.module_key = 'procurement'
-   and payment_document.status = 'posted'
-   and payment_document.posted_journal_id = posted_payment.journal_id
-  where allocation.invoice_id = invoice.id
-    and allocation.tenant_id = invoice.tenant_id
-    and allocation.legal_entity_id = invoice.legal_entity_id
-    and allocation.vendor_id = invoice.party_id
+  select sum(a.amount) filter(where a.evidence_status='active') amount,
+    count(*) filter(where a.evidence_status='invalid') invalid_count
+  from public.onexa_supplier_payment_allocation_evidence a
+  where a.invoice_id=invoice.id and a.tenant_id=invoice.tenant_id
 ) paid on true
-where invoice.document_type = 'purchase_invoice';
+where invoice.document_type='purchase_invoice' and invoice.tenant_id=onexa_private.claim_tenant_id()
+  and auth.uid() is not null and onexa_private.is_active_member(auth.uid()) is true
+  and onexa_private.has_module_action(auth.uid(),'procurement','read') is true;
 
 create or replace view public.onexa_supplier_payment_configuration_gaps
 with (security_invoker = true) as
@@ -148,7 +184,9 @@ declare
   _dimensions jsonb;
 begin
   if _actor is null or nullif(_tenant, '') is null then raise exception 'ONEXA_AUTHENTICATED_TENANT_REQUIRED'; end if;
-  if not onexa_private.has_module_action(_actor, 'procurement', 'post') then
+  if onexa_private.has_module_action(_actor, 'procurement', 'post') is not true
+    or onexa_private.has_module_action(_actor, 'procurement', 'read') is not true
+    or onexa_private.is_active_member(_actor) is not true then
     raise exception 'ONEXA_PAYMENT_POST_NOT_AUTHORIZED';
   end if;
   if coalesce(btrim(_period_code), '') !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then
@@ -172,6 +210,12 @@ begin
         and legal_entity_id = _payment.legal_entity_id
         and state = 'posted' and reversal_journal_id is null;
     if not found then raise exception 'ONEXA_PAYMENT_POSTED_JOURNAL_REVERSED_OR_MISSING'; end if;
+    if not exists(select 1 from public.onexa_supplier_payment_allocation_evidence a
+      where a.payment_id=_payment.id and a.tenant_id=_tenant and a.evidence_status='active')
+      or exists(select 1 from public.onexa_supplier_payment_allocation_evidence a
+      where a.payment_id=_payment.id and a.tenant_id=_tenant and a.evidence_status<>'active') then
+      raise exception 'ONEXA_PAYMENT_RETRY_EVIDENCE_INVALID';
+    end if;
     return _journal;
   end if;
   if _payment.status <> 'approved' then raise exception 'ONEXA_DOCUMENT_MUST_BE_APPROVED'; end if;
@@ -231,38 +275,19 @@ begin
         and journal_id = _invoice.posted_journal_id;
     if not found then raise exception 'ONEXA_PAYMENT_INVOICE_LEDGER_MISSING'; end if;
     perform 1 from public.onexa_journal_headers
-      where id = _invoice.posted_journal_id and tenant_id = _tenant
-        and legal_entity_id = _invoice.legal_entity_id
-        and state = 'posted' and reversal_journal_id is null;
+      where id=_invoice.posted_journal_id and tenant_id=_tenant
+        and legal_entity_id=_invoice.legal_entity_id and state='posted'
+        and reversal_journal_id is null and source_document_type='purchase_invoice'
+        and source_document_id=_invoice.id::text and source_revision=_invoice.revision
+        and currency=_invoice.currency and accounting_date=_invoice.accounting_date for share;
     if not found then raise exception 'ONEXA_PAYMENT_INVOICE_JOURNAL_REVERSED_OR_MISSING'; end if;
-    -- A reversed payment journal must not consume the supplier invoice's
-    -- outstanding balance. Keep historic allocations for audit, but do not
-    -- prevent a new approved settlement after a legitimate reversal.
-    select coalesce(sum(allocation.amount), 0) into _allocated
-      from public.onexa_supplier_payment_allocations allocation
-      join public.onexa_supplier_payment_postings posted_payment
-        on posted_payment.document_id = allocation.payment_id
-       and posted_payment.tenant_id = allocation.tenant_id
-       and posted_payment.legal_entity_id = allocation.legal_entity_id
-       and posted_payment.vendor_id = allocation.vendor_id
-      join public.onexa_business_documents payment_document
-        on payment_document.id = posted_payment.document_id
-       and payment_document.tenant_id = posted_payment.tenant_id
-       and payment_document.legal_entity_id = posted_payment.legal_entity_id
-       and payment_document.party_id = posted_payment.vendor_id
-       and payment_document.document_type = 'supplier_payment'
-       and payment_document.status = 'posted'
-       and payment_document.posted_journal_id = posted_payment.journal_id
-      join public.onexa_journal_headers payment_journal
-        on payment_journal.id = posted_payment.journal_id
-       and payment_journal.tenant_id = posted_payment.tenant_id
-       and payment_journal.legal_entity_id = posted_payment.legal_entity_id
-       and payment_journal.state = 'posted'
-       and payment_journal.reversal_journal_id is null
-      where allocation.tenant_id = _tenant
-        and allocation.invoice_id = _invoice.id
-        and allocation.legal_entity_id = _invoice.legal_entity_id
-        and allocation.vendor_id = _invoice.party_id;
+    if exists(select 1 from public.onexa_supplier_payment_allocation_evidence a
+      where a.tenant_id=_tenant and a.invoice_id=_invoice.id and a.evidence_status='invalid') then
+      raise exception 'ONEXA_PAYMENT_ALLOCATION_EVIDENCE_INVALID';
+    end if;
+    select coalesce(sum(amount),0) into _allocated
+      from public.onexa_supplier_payment_allocation_evidence
+      where tenant_id=_tenant and invoice_id=_invoice.id and evidence_status='active';
     if _allocated + _allocation.amount > _invoice.gross_total then
       raise exception 'ONEXA_PAYMENT_INVOICE_OVERPAYMENT';
     end if;
@@ -358,7 +383,8 @@ revoke all on public.onexa_supplier_payment_postings from anon, authenticated;
 revoke all on public.onexa_supplier_payment_allocations from anon, authenticated;
 grant select on public.onexa_supplier_payment_postings to authenticated;
 grant select on public.onexa_supplier_payment_allocations to authenticated;
-grant select on public.onexa_supplier_payables_reconciliation to authenticated;
+revoke all on public.onexa_supplier_payment_allocation_evidence,public.onexa_supplier_payables_reconciliation from public,anon,authenticated;
+grant select on public.onexa_supplier_payment_allocation_evidence,public.onexa_supplier_payables_reconciliation to authenticated;
 grant select on public.onexa_supplier_payment_configuration_gaps to authenticated;
 revoke all on function public.onexa_post_supplier_payment(uuid,text) from public, anon;
 grant execute on function public.onexa_post_supplier_payment(uuid,text) to authenticated;
