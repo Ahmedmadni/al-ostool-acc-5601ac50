@@ -134,7 +134,7 @@ create policy onexa_sales_posting_runs_select_tenant
 
 -- Stock-bearing invoices need a dedicated compensating stock workflow.
 create or replace function public.onexa_guard_invoice_stock_reversal()
-returns trigger language plpgsql security definer set search_path=pg_catalog,public as $
+returns trigger language plpgsql security definer set search_path=pg_catalog,public as $invoice_guard$
 begin
   if old.source_document_type in ('sales_invoice','purchase_invoice') and exists(
     select 1 from public.onexa_inventory_movements m where m.journal_id=old.id
@@ -142,7 +142,7 @@ begin
   ) then raise exception 'ONEXA_INVOICE_STOCK_COMPENSATION_REQUIRED'; end if;
   return new;
 end;
-$;
+$invoice_guard$;
 drop trigger if exists onexa_guard_invoice_stock_reversal on public.onexa_journal_headers;
 create trigger onexa_guard_invoice_stock_reversal before update on public.onexa_journal_headers
 for each row when (old.state='posted' and new.state='reversed')
