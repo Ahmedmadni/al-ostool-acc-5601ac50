@@ -134,3 +134,7 @@ export const ONEXA_RUNTIME_READINESS = {
 // Keep disabled until the report RPC and tenant/entity acceptance are verified.
 export const ONEXA_B4_TRIAL_BALANCE_ENABLED =
   import.meta.env.VITE_ENABLE_ONEXA_B4_TRIAL_BALANCE === "true";
+
+// Read-only fiscal diagnostics, independently disabled until Staging acceptance.
+export const ONEXA_B4_CLOSE_DIAGNOSTIC_ENABLED = ONEXA_B4_TRIAL_BALANCE_ENABLED &&
+  import.meta.env.VITE_ENABLE_ONEXA_B4_CLOSE_DIAGNOSTIC === "true";

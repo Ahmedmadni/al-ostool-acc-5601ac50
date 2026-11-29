@@ -10136,6 +10136,10 @@ export type Database = {
       }
     }
     Functions: {
+      onexa_b4_close_precheck: {
+        Args: { _legal_entity_id: string; _period_code: string }
+        Returns: Json
+      }
       onexa_b4_trial_balance: {
         Args: { _legal_entity_id: string; _period_code: string; _currency: string }
         Returns: Json

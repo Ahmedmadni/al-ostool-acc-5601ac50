@@ -6,6 +6,8 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { exportToExcel } from "@/lib/export";
+import { ONEXA_B4_CLOSE_DIAGNOSTIC_ENABLED } from "@/lib/runtime-flags";
+import { B4CloseDiagnostic } from "@/components/accounting/b4-close-diagnostic";
 import { validateB4TrialBalance, summarizeB4Movements, type B4Scope, type B4Category } from "@/lib/accounting/b4-trial-balance";
 
 export function B4TrialBalancePanel() {
@@ -76,6 +78,9 @@ function Report({ principal }: { principal: string }) {
         exportToExcel(result.accounts.map(a=>({المصدر:result.source,الكيان:result.legal_entity_id,الفترة:result.period_code,العملة:result.currency,...a})), "B4-trial-balance-"+result.period_code+"-"+result.currency);
       }}>تصدير Excel</Button>
     </div>
+    {ONEXA_B4_CLOSE_DIAGNOSTIC_ENABLED && ready && <B4CloseDiagnostic
+      key={JSON.stringify([principal,entity,period])} principal={principal} entity={entity} period={period}
+    />}
     {(entities.isError || periods.isError || (active && report.isError)) && <p role="alert" className="text-destructive text-sm">تعذر تحميل تقرير الأستاذ العام أو التحقق من صلاحياته وسلامة قيوده. لم يُستبدل ببيانات مستوردة.</p>}
     {(entities.isFetching || periods.isFetching || (active && report.isFetching)) && <p role="status" className="text-sm">جارٍ تحميل البيانات…</p>}
     {result && ready && (result.journal_count===0 ? <p className="text-sm text-muted-foreground">لا توجد قيود مسجلة لهذا النطاق؛ لا يُعد ذلك تأكيدًا لرصيد صفري فعلي.</p> : <>

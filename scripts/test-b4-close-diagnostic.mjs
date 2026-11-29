@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import ts from "typescript";
+const source=readFileSync("src/lib/accounting/b4-close-diagnostic.ts","utf8");
+const out=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {validateCloseDiagnostic:validate,CLOSE_BLOCKERS}=await import("data:text/javascript;base64,"+Buffer.from(out).toString("base64"));
+const good={source:"B4_CLOSE_DIAGNOSTIC",legal_entity_id:"A",period_code:"2026-11",period_status:"open",starts_on:"2026-11-01",ends_on:"2026-11-30",currency_count:2,verified_journal_count:5,...Object.fromEntries(CLOSE_BLOCKERS.map(([key])=>[key,0])),observed_checks_clear:true,manual_review_required:true,close_authorized:false};
+assert.equal(validate(good,"A","2026-11"),good);
+for(const bad of [{...good,close_authorized:true},{...good,manual_review_required:false},{...good,pending_manual_journals:1},{...good,invalid_currency_count:3},{...good,verified_journal_count:0},{...good,legal_entity_id:"B"},{...good,period_code:"2026-10"},{...good,prior_unclosed_periods:-1},{...good,pending_business_documents:"0"}]) assert.throws(()=>validate(bad,"A","2026-11"));
+assert.equal(validate({...good,pending_manual_journals:1,observed_checks_clear:false},"A","2026-11").pending_manual_journals,1);
+assert.equal(validate({...good,currency_count:0,verified_journal_count:0,observed_checks_clear:false},"A","2026-11").observed_checks_clear,false);
+assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_B4_CLOSE_DIAGNOSTIC=""'));
+console.log("Close diagnostics: scope, counters, incomplete data, never-authorize contract verified");

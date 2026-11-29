@@ -1,6 +1,8 @@
 # ONEXA development acceptance
 
-- [ ] November 29 Phase 25 source-only: read-only close diagnostic by tenant/entity/period inspects all posted currencies, pending native business and manual journal backlog, receipt linkage, manual journal date/period mapping, earlier open and overlapping fiscal periods. Observed checks clear is never close authorization; opening balances, source coverage, reconciliation, tax, cutoff and entity RBAC require independent Staging review. No close command or production change. CI pending.
+- [ ] November 29 Phase 26 source-only: default-off read-only close diagnostic panel, explicit scoped request and exact response counter/authorization validation, errors instead of false zero, export diagnostic metadata and unresolved manual reconciliation checklist. Never exposes a close action or certification. CI pending; Staging required.
+
+- [x] November 29 Phase 25 source-only (#124, CI 5/5): read-only close diagnostic by tenant/entity/period inspects all posted currencies, pending native business and manual journal backlog, receipt linkage, manual journal date/period mapping, earlier open and overlapping fiscal periods. Observed checks clear is never close authorization; opening balances, source coverage, reconciliation, tax, cutoff and entity RBAC require independent Staging review. No close command or production change. CI pending.
 
 - [x] November 29 Phase 24 continuation (#123, CI 5/5): classify B4 accounts within the same database read snapshot; reject ambiguous/unknown classifications. Exact BigInt preview separates period income-account activity from cumulative closing balances and includes cumulative unclosed income once in equity. This is not a certified income statement: opening history and closing-entry policy remain unverified. Runtime flag stays off; CI pending.
 
