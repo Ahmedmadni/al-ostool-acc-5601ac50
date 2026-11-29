@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   buildStatement,
   fetchCoa,
-  fetchPeriods,
+  fetchPeriods, reportReadiness,
   fetchTrialBalance,
   statementSummary,
 } from "@/lib/financials";
@@ -20,16 +20,24 @@ import { TrendingUp, TrendingDown, DollarSign, FileSpreadsheet, Percent } from "
 export const Route = createFileRoute("/_authenticated/financials/income-statement")({ component: Page });
 
 function Page() {
-  const { data: periods = [] } = useQuery({ queryKey: ["is-periods"], queryFn: fetchPeriods });
+  const periodsQuery = useQuery({ queryKey: ["is-periods"], queryFn: fetchPeriods });
+  const periods = periodsQuery.data ?? [];
   const [period, setPeriod] = useState<string>("");
   const activePeriod = period || periods[0] || "";
 
-  const { data: coa = [] } = useQuery({ queryKey: ["is-coa"], queryFn: fetchCoa });
-  const { data: tb = [] } = useQuery({
+  const coaQuery = useQuery({ queryKey: ["is-coa"], queryFn: fetchCoa });
+  const tbQuery = useQuery({
     queryKey: ["is-tb", activePeriod],
     queryFn: () => fetchTrialBalance(activePeriod || undefined),
-    enabled: !!activePeriod || periods.length === 0,
+    enabled: !!activePeriod,
   });
+
+  const coa = coaQuery.data ?? [];
+  const tb = tbQuery.data ?? [];
+  if (periodsQuery.isError || coaQuery.isError || tbQuery.isError) return <Card role="alert" className="p-5 text-destructive">تعذر تحميل البيانات المالية. لا يمكن اعتماد التقرير.</Card>;
+  if (periodsQuery.isLoading || coaQuery.isLoading || tbQuery.isLoading) return <Card role="status" className="p-5">جارٍ تحميل البيانات المالية…</Card>;
+  const issue = reportReadiness(coa, tb, activePeriod);
+  if (issue) return <Card role="alert" className="p-5 text-destructive">{issue}</Card>;
 
   const revenue = buildStatement(coa, tb, ["revenue"]);
   const cogs = buildStatement(coa, tb, ["cost_of_revenue"]);
@@ -37,8 +45,8 @@ function Page() {
   const other = buildStatement(coa, tb, ["other_income", "other_expenses"]);
   const s = statementSummary(coa, tb);
 
-  const grossMargin = s.revenue > 0 ? (s.grossProfit / s.revenue) * 100 : 0;
-  const netMargin = s.revenue > 0 ? (s.netIncome / s.revenue) * 100 : 0;
+  const grossMargin = s.revenue > 0 ? (s.grossProfit / s.revenue) * 100 : NaN;
+  const netMargin = s.revenue > 0 ? (s.netIncome / s.revenue) * 100 : NaN;
 
   const exportData = [
     { البند: "الإيرادات", المبلغ: s.revenue },
@@ -74,12 +82,12 @@ function Page() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
         <KpiCard title="الإيرادات" value={fmtSAR(s.revenue)} icon={TrendingUp} color="primary" />
         <KpiCard title="إجمالي الربح" value={fmtSAR(s.grossProfit)} icon={DollarSign} color="success"
-          hint={`هامش ${grossMargin.toFixed(1)}%`} />
+          hint={`هامش ${Number.isFinite(grossMargin) ? grossMargin.toFixed(1) + '%' : '—'}`} />
         <KpiCard title="الربح التشغيلي" value={fmtSAR(s.operatingIncome)} icon={Percent} color="info" />
         <KpiCard title="صافي الربح" value={fmtSAR(s.netIncome)}
           icon={s.netIncome >= 0 ? TrendingUp : TrendingDown}
           color={s.netIncome >= 0 ? "success" : "destructive"}
-          hint={`هامش ${netMargin.toFixed(1)}%`} />
+          hint={`هامش ${Number.isFinite(netMargin) ? netMargin.toFixed(1) + '%' : '—'}`} />
       </div>
 
       <Card className="p-5 space-y-5">

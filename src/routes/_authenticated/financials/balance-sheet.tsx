@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   buildStatement,
   fetchCoa,
-  fetchPeriods,
+  fetchPeriods, reportReadiness,
   fetchTrialBalance,
   statementSummary,
 } from "@/lib/financials";
@@ -20,16 +20,24 @@ import { Scale, Wallet, Briefcase, FileSpreadsheet, CheckCircle2, AlertTriangle 
 export const Route = createFileRoute("/_authenticated/financials/balance-sheet")({ component: Page });
 
 function Page() {
-  const { data: periods = [] } = useQuery({ queryKey: ["fs-periods"], queryFn: fetchPeriods });
+  const periodsQuery = useQuery({ queryKey: ["fs-periods"], queryFn: fetchPeriods });
+  const periods = periodsQuery.data ?? [];
   const [period, setPeriod] = useState<string>("");
   const activePeriod = period || periods[0] || "";
 
-  const { data: coa = [] } = useQuery({ queryKey: ["fs-coa"], queryFn: fetchCoa });
-  const { data: tb = [] } = useQuery({
+  const coaQuery = useQuery({ queryKey: ["fs-coa"], queryFn: fetchCoa });
+  const tbQuery = useQuery({
     queryKey: ["fs-tb", activePeriod],
     queryFn: () => fetchTrialBalance(activePeriod || undefined),
-    enabled: !!activePeriod || periods.length === 0,
+    enabled: !!activePeriod,
   });
+
+  const coa = coaQuery.data ?? [];
+  const tb = tbQuery.data ?? [];
+  if (periodsQuery.isError || coaQuery.isError || tbQuery.isError) return <Card role="alert" className="p-5 text-destructive">تعذر تحميل البيانات المالية. لا يمكن اعتماد التقرير.</Card>;
+  if (periodsQuery.isLoading || coaQuery.isLoading || tbQuery.isLoading) return <Card role="status" className="p-5">جارٍ تحميل البيانات المالية…</Card>;
+  const issue = reportReadiness(coa, tb, activePeriod);
+  if (issue) return <Card role="alert" className="p-5 text-destructive">{issue}</Card>;
 
   const assets = buildStatement(coa, tb, ["assets"]);
   const liabilities = buildStatement(coa, tb, ["liabilities"]);
@@ -43,7 +51,7 @@ function Page() {
     { القسم: "صافي الدخل (مؤقت)", المبلغ: sum.netIncome },
   ];
 
-  const balanced = Math.abs(sum.balanceCheck) < 1;
+  const balanced = Math.round(sum.balanceCheck * 100) === 0;
 
   return (
     <div>
