@@ -255,7 +255,232 @@ begin
     or onexa_private.is_active_member(_actor) is not true then
     raise exception 'ONEXA_INVENTORY_POST_NOT_AUTHORIZED';
   end if;
-  if nullif(btrim(_period_code),'') is null or btrim(_period_code) !~ '^\\d{4}-\\d{2}$' then
+  if nullif(btrim(_period_code),'') is null or btrim(_period_code) !~ '^[0-9]{4}-(0[1-9]|1[0-2]) then
+    raise exception 'ONEXA_FISCAL_PERIOD_REQUIRED';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(_tenant || ':inventory:' || _document_id::text,0));
+  select * into _document from public.onexa_business_documents
+  where id=_document_id and tenant_id=_tenant for update;
+  if not found then raise exception 'ONEXA_DOCUMENT_NOT_FOUND'; end if;
+
+  select * into _run from public.onexa_inventory_posting_runs
+  where document_id=_document.id and tenant_id=_tenant;
+  if _document.status='posted' then
+    if _document.posted_journal_id is not null
+       and _run.journal_id is not distinct from _document.posted_journal_id then
+      perform 1 from public.onexa_journal_headers journal
+        where journal.id=_document.posted_journal_id
+          and journal.tenant_id=_tenant
+          and journal.legal_entity_id=_document.legal_entity_id
+          and journal.state='posted' and journal.reversal_journal_id is null;
+      if not found then raise exception 'ONEXA_INVENTORY_JOURNAL_REVERSED_OR_MISSING'; end if;
+      if not exists(select 1 from public.onexa_inventory_document_reconciliation r
+        where r.document_id=_document.id and r.tenant_id=_tenant and r.reconciliation_status='reconciled')
+        or not exists(select 1 from public.onexa_journal_headers h join public.onexa_fiscal_periods p on p.id=h.fiscal_period_id
+          where h.id=_document.posted_journal_id and p.tenant_id=_tenant
+            and p.legal_entity_id=_document.legal_entity_id and p.period_code=btrim(_period_code)
+            and h.accounting_date between p.starts_on and p.ends_on) then
+        raise exception 'ONEXA_INVENTORY_RECEIPT_INVALID';
+      end if;
+      return _document.posted_journal_id;
+    end if;
+    raise exception 'ONEXA_INVENTORY_POSTING_RETRY_STATE_INVALID';
+  end if;
+  if _document.module_key<>'inventory'
+     or _document.document_type not in ('inventory_receipt','inventory_issue') then
+    raise exception 'ONEXA_INVENTORY_DOCUMENT_REQUIRED';
+  end if;
+  if _document.status<>'approved' then raise exception 'ONEXA_DOCUMENT_MUST_BE_APPROVED'; end if;
+  if _document.branch_id is null then raise exception 'ONEXA_BRANCH_REQUIRED'; end if;
+  if _actor=_document.created_by
+     and public.onexa_approval_separation_required(_document.document_type,'post') then
+    raise exception 'ONEXA_POSTER_MUST_DIFFER_FROM_CREATOR';
+  end if;
+
+  if not exists (select 1 from public.onexa_business_document_lines where document_id=_document.id) then
+    raise exception 'ONEXA_DOCUMENT_LINES_REQUIRED';
+  end if;
+  if exists (
+    select 1 from public.onexa_business_document_lines
+    where document_id=_document.id
+      and (tenant_id is distinct from _tenant or item_id is null or warehouse_id is null
+        or quantity is null or quantity<=0 or unit_price is null or net_amount is null or gross_amount is null
+        or tax_amount is distinct from 0::numeric or discount_amount is distinct from 0::numeric)
+  ) then raise exception 'ONEXA_INVENTORY_LINE_INVALID'; end if;
+  if exists (
+    select 1 from public.onexa_business_document_lines line
+    left join public.inventory_items item
+      on item.id=line.item_id and item.tenant_id=_tenant and item.is_active=true
+    left join public.inventory_warehouses warehouse
+      on warehouse.id=line.warehouse_id and warehouse.tenant_id=_tenant and warehouse.is_active=true
+    where line.document_id=_document.id and (item.id is null or warehouse.id is null)
+  ) then raise exception 'ONEXA_INVENTORY_ITEM_OR_WAREHOUSE_INVALID'; end if;
+  if _document.document_type='inventory_issue' and exists (
+    select 1 from public.onexa_business_document_lines line
+    where line.document_id=_document.id
+      and nullif(btrim(coalesce(line.dimensions->>'costCenter',_document.dimensions->>'costCenter','')),'') is null
+  ) then raise exception 'ONEXA_INVENTORY_ISSUE_COST_CENTER_REQUIRED'; end if;
+
+  select account_code into _inventory_account from public.onexa_account_role_mappings
+  where tenant_id=_tenant and legal_entity_id=_document.legal_entity_id
+    and account_role='inventory' and is_active=true;
+  select account_code into _offset_account from public.onexa_account_role_mappings
+  where tenant_id=_tenant and legal_entity_id=_document.legal_entity_id
+    and account_role=case when _document.document_type='inventory_receipt'
+      then 'goods_received_not_invoiced' else 'project_cost_cogs_or_expense' end
+    and is_active=true;
+  if _inventory_account is null or _offset_account is null
+    or _inventory_account=_offset_account
+    or not exists (select 1 from public.chart_of_accounts account
+      where account.tenant_id=_tenant and account.code=_inventory_account
+        and account.is_active and account.account_type::text='detail'
+        and account.category::text='assets')
+    or not exists (select 1 from public.chart_of_accounts account
+      where account.tenant_id=_tenant and account.code=_offset_account
+        and account.is_active and account.account_type::text='detail'
+        and ((_document.document_type='inventory_receipt'
+          and account.category::text='liabilities')
+          or (_document.document_type='inventory_issue'
+            and account.category::text in ('assets','expenses','cost_of_revenue')))) then
+    raise exception 'ONEXA_INVENTORY_ACCOUNT_MAPPING_REQUIRED';
+  end if;
+  _movement_type := case when _document.document_type='inventory_receipt'
+    then 'receipt' else 'adjustment_out' end;
+
+  for _line in
+    select * from public.onexa_business_document_lines
+    where document_id=_document.id order by warehouse_id,item_id,line_number
+  loop
+    _dimensions := coalesce(_document.dimensions,'{}'::jsonb)
+      || coalesce(_line.dimensions,'{}'::jsonb)
+      || jsonb_build_object('legalEntity',_document.legal_entity_id,
+        'branch',_document.branch_id,'warehouse',_line.warehouse_id,'item',_line.item_id);
+
+    if _document.document_type='inventory_receipt' then
+      _line_value := round(_line.quantity*_line.unit_price,4);
+      if _line.unit_price<=0 or abs(_line.net_amount-_line_value)>0.01
+         or abs(_line.gross_amount-_line_value)>0.01 then
+        raise exception 'ONEXA_INVENTORY_RECEIPT_VALUE_INVALID:line=%',_line.line_number;
+      end if;
+      insert into public.onexa_inventory_balances
+        (tenant_id,legal_entity_id,branch_id,warehouse_id,item_id,valuation_currency)
+      values (_tenant,_document.legal_entity_id,_document.branch_id,
+        _line.warehouse_id,_line.item_id,_document.currency)
+      on conflict do nothing;
+      select * into _balance from public.onexa_inventory_balances
+      where tenant_id=_tenant and legal_entity_id=_document.legal_entity_id
+        and branch_id=_document.branch_id and warehouse_id=_line.warehouse_id
+        and item_id=_line.item_id and valuation_currency=_document.currency for update;
+      update public.onexa_inventory_balances
+      set quantity_on_hand=quantity_on_hand+_line.quantity,
+          inventory_value=inventory_value+_line_value,updated_at=now()
+      where tenant_id=_tenant and legal_entity_id=_document.legal_entity_id
+        and branch_id=_document.branch_id and warehouse_id=_line.warehouse_id
+        and item_id=_line.item_id and valuation_currency=_document.currency;
+    else
+      select * into _balance from public.onexa_inventory_balances
+      where tenant_id=_tenant and legal_entity_id=_document.legal_entity_id
+        and branch_id=_document.branch_id and warehouse_id=_line.warehouse_id
+        and item_id=_line.item_id and valuation_currency=_document.currency for update;
+      if not found then raise exception 'ONEXA_INVENTORY_BALANCE_NOT_FOUND:%:%',_line.warehouse_id,_line.item_id; end if;
+      if _balance.quantity_on_hand<_line.quantity then
+        raise exception 'ONEXA_INSUFFICIENT_STOCK:%:%',_line.item_id,_balance.quantity_on_hand;
+      end if;
+      _line_value := case when _balance.quantity_on_hand=_line.quantity then _balance.inventory_value
+        else round((_balance.inventory_value/_balance.quantity_on_hand)*_line.quantity,4) end;
+      if _line_value<=0 then raise exception 'ONEXA_INVENTORY_ISSUE_ZERO_VALUE:%',_line.item_id; end if;
+      update public.onexa_inventory_balances
+      set quantity_on_hand=quantity_on_hand-_line.quantity,
+          inventory_value=case when quantity_on_hand-_line.quantity=0 then 0 else inventory_value-_line_value end,
+          updated_at=now()
+      where tenant_id=_tenant and legal_entity_id=_document.legal_entity_id
+        and branch_id=_document.branch_id and warehouse_id=_line.warehouse_id
+        and item_id=_line.item_id and valuation_currency=_document.currency;
+    end if;
+
+    insert into public.onexa_inventory_movements (
+      tenant_id,legal_entity_id,branch_id,warehouse_id,item_id,valuation_currency,
+      movement_type,quantity_delta,unit_cost,value_delta,source_document_id,
+      source_document_line_id,source_revision,created_by
+    ) values (
+      _tenant,_document.legal_entity_id,_document.branch_id,_line.warehouse_id,_line.item_id,
+      _document.currency,_movement_type,
+      case when _document.document_type='inventory_receipt' then _line.quantity else -_line.quantity end,
+      round(_line_value/_line.quantity,6),
+      case when _document.document_type='inventory_receipt' then _line_value else -_line_value end,
+      _document.id,_line.id,_document.revision,_actor
+    );
+
+    _journal_lines := _journal_lines || jsonb_build_array(
+      jsonb_build_object('account_code',case when _document.document_type='inventory_receipt' then _inventory_account else _offset_account end,
+        'debit',_line_value,'credit',0,'description',case when _document.document_type='inventory_receipt' then 'Inventory receipt' else 'Inventory issue cost' end,
+        'dimensions',_dimensions),
+      jsonb_build_object('account_code',case when _document.document_type='inventory_receipt' then _offset_account else _inventory_account end,
+        'debit',0,'credit',_line_value,'description',case when _document.document_type='inventory_receipt' then 'Goods received not invoiced' else 'Inventory issued' end,
+        'dimensions',_dimensions)
+    );
+    _total_value := _total_value+_line_value;
+    _movement_count := _movement_count+1;
+  end loop;
+
+  if _total_value<=0 or _movement_count=0 then raise exception 'ONEXA_INVENTORY_POSTING_VALUE_REQUIRED'; end if;
+  _journal := public.onexa_post_journal(
+    _document.legal_entity_id,_document.document_type,_document.id::text,_document.revision,
+    'approved',coalesce(_document.source_snapshot,'{}'::jsonb)||jsonb_build_object(
+      'document_number',_document.document_number,'inventory_value',_total_value,
+      'movement_count',_movement_count,'inventory_account_code',_inventory_account,
+      'offset_account_code',_offset_account,'posting_contract_version','inventory-v1'),
+    _document.accounting_date,btrim(_period_code),_document.currency,
+    coalesce(_document.memo,case when _document.document_type='inventory_receipt'
+      then 'Inventory receipt ' else 'Inventory issue ' end||_document.document_number),_journal_lines
+  );
+  if _journal is null then raise exception 'ONEXA_POST_JOURNAL_INVALID_RESPONSE'; end if;
+
+  update public.onexa_inventory_movements set journal_id=_journal
+  where tenant_id=_tenant and source_document_id=_document.id
+    and source_revision=_document.revision and movement_type=_movement_type;
+  insert into public.onexa_inventory_posting_runs
+    (document_id,tenant_id,legal_entity_id,document_type,inventory_value,movement_count,
+     journal_id,source_revision,posted_by)
+  values (_document.id,_tenant,_document.legal_entity_id,_document.document_type,
+    _total_value,_movement_count,_journal,_document.revision,_actor);
+
+  perform set_config('onexa.transition_authorized','true',true);
+  perform set_config('onexa.transition_reason','posted_from_inventory_document',true);
+  update public.onexa_business_documents set status='posted',posted_by=_actor,posted_at=now(),
+    posted_journal_id=_journal,posting_error=null
+  where id=_document.id and tenant_id=_tenant and status='approved';
+  if not found then raise exception 'ONEXA_DOCUMENT_POST_STATUS_UPDATE_FAILED'; end if;
+  if not exists(select 1 from public.onexa_inventory_document_reconciliation r
+    where r.document_id=_document.id and r.tenant_id=_tenant and r.reconciliation_status='reconciled') then
+    raise exception 'ONEXA_INVENTORY_RECEIPT_INVALID';
+  end if;
+  insert into public.onexa_business_document_events
+    (tenant_id,document_id,event_type,from_status,to_status,actor_id,event_data)
+  values (_tenant,_document.id,'posting_completed','approved','posted',_actor,
+    jsonb_build_object('journal_id',_journal,'inventory_value',_total_value,
+      'movement_count',_movement_count,'posting_contract_version','inventory-v1'));
+  return _journal;
+end;
+$$;
+
+revoke all on public.onexa_inventory_posting_runs from anon,authenticated;
+grant select on public.onexa_inventory_posting_runs to authenticated;
+revoke all on public.onexa_inventory_document_reconciliation from public,anon,authenticated;
+grant select on public.onexa_inventory_document_reconciliation,
+  public.onexa_inventory_posting_configuration_gaps to authenticated;
+-- Close the legacy bypass once Gate 65 is deliberately rolled out. Masters
+-- remain manageable; only transactional stock mutation moves behind the RPC.
+revoke insert,update,delete on public.inventory_receipts,
+  public.inventory_receipt_lines,public.inventory_issues,
+  public.inventory_issue_lines,public.inventory_stock_layers from anon,authenticated;
+revoke all on function public.onexa_guard_inventory_journal_reversal() from public,anon,authenticated;
+revoke all on function public.onexa_post_inventory_document(uuid,text) from public,anon;
+grant execute on function public.onexa_post_inventory_document(uuid,text) to authenticated;
+
+commit;
+ then
     raise exception 'ONEXA_FISCAL_PERIOD_REQUIRED';
   end if;
 
