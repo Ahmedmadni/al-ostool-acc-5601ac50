@@ -37,6 +37,7 @@ const statusLabels: Record<string, string> = {
   useful_life_required: "العمر الإنتاجي مطلوب",
   depreciation_start_required: "تاريخ بدء الإهلاك مطلوب",
   unsupported_method: "طريقة إهلاك غير مدعومة",
+  ledger_receipt_unverified: "قيد الإهلاك معكوس أو غير متحقق منه",
   register_mismatch: "عدم تطابق سجل الأصل",
 };
 
