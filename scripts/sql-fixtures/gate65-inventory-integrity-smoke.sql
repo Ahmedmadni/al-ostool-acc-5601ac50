@@ -34,6 +34,25 @@ begin
  or not exists(select 1 from public.onexa_inventory_document_reconciliation where document_id=iss and posted_inventory_value=40 and reconciliation_status='reconciled')
  or public.onexa_post_inventory_document(iss,'2026-11') is distinct from k then
   raise exception 'G65_WEIGHTED_AVERAGE_OR_REPLAY_FAILED'; end if;
+ if not exists(select 1 from public.onexa_inventory_stock_rollforward
+    where item_id=item and diagnostic_status='recorded_movements_agree'
+      and quantity_difference=0 and value_difference=0
+      and not opening_balance_certified and not physical_count_certified) then
+   raise exception 'G65_ROLLFORWARD_FALSE_OR_MISSING'; end if;
+ begin
+  update public.onexa_inventory_balances set inventory_value=61 where item_id=item;
+  if not exists(select 1 from public.onexa_inventory_stock_rollforward
+    where item_id=item and diagnostic_status='rollforward_difference' and value_difference=1) then
+   raise exception 'G65_ROLLFORWARD_VALUE_DIFFERENCE_MISSED'; end if;
+  raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ begin
+  delete from public.onexa_inventory_balances where item_id=item;
+  if not exists(select 1 from public.onexa_inventory_stock_rollforward
+    where item_id=item and diagnostic_status='balance_missing' and recorded_quantity is null) then
+   raise exception 'G65_MISSING_BALANCE_TREATED_AS_ZERO'; end if;
+  raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
  begin
   update public.onexa_inventory_movements set quantity_delta=-3 where source_document_id=iss;
   if not exists(select 1 from public.onexa_inventory_document_reconciliation where document_id=iss and reconciliation_status='movement_line_mismatch') then

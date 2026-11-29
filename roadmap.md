@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 29 stock rollforward diagnostic: read-only, security-invoker current recorded balances versus recorded movements by tenant/entity/branch/warehouse/item/currency. Preserve missing balance/history as unavailable, detect exact quantity/value differences and invalid or unsupported movement linkage. Never certify opening history, physical counts or authorize adjustment. Actual G65/B4 synthetic fixtures only; CI and independent Staging pending.
+
 - [ ] November 29 Phase 29 continuation: G35/G36 verify canonical registry, original exact GL line snapshot and per-source stock movement scope and quantity on post/replay. Block generic GL reversal of stock-bearing invoices until compensated stock reversal exists. Old journals without snapshot require independent evidence; synthetic actual G35/G36/B4 tests pending. Staging and actual approval/RLS/stock history remain required; no production changes.
 
 - [ ] November 29 Phase 29 source-only: exact Gate65 stock movement identity/quantity/value per document line and GL account/dimension/registry receipt checks on first post and replay. Historical snapshots without original mapping evidence require review. Actual B4/G65 with synthetic stock parents and explicit approval STUB; real Gate64 and hosted RLS Staging UAT, full G35/G36 inventory source coverage and stock rollforward still required. No hosted changes; CI pending.
