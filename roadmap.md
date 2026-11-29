@@ -1,5 +1,9 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 16 continuation: compare exact ordered GL account codes, amounts, descriptions and entity/branch/project/department dimensions against current source and mappings; a changed mapping is a review signal, not proof of historic error. Show load/permission failures instead of zero payroll totals. Added disposable rollback cases for balanced but wrong account/dimension and missing mapping; CI pending. Hosted Staging remains HOLD.
+
+- [ ] November 29 Phase 16 source-only: enforce per-line payroll cost reconciliation in the dashboard and reject missing nonzero cost receipts even when another zero-cost receipt masks the aggregate count. Added disposable real Gate37/B4 regression cases; acceptance depends on CI. No hosted migration or feature activation; independent Staging remains HOLD.
+
 - [x] November 23 phase 15 source-only Gate37 payroll integrity: reject missing employees, mismatched project allocations and paired offsetting employee cost errors even when aggregate payroll cost matches. Exact cost receipt project matching now applies in both reconciliation view and posting function; new real Gate37+strict B4 synthetic PostgreSQL negative tests and static guards. See `docs/runbooks/onexa-g37-payroll-source-integrity-2026-11-23.md`. No hosted SQL deployment or financial data reads.
 - [ ] Phase 15 production acceptance: approve independently restored SaaS Staging validation of real Gate7/8 data, payroll employee/project/cost lineage, accounting controls, source ACLs and finance/security signoff before posting activation.
 

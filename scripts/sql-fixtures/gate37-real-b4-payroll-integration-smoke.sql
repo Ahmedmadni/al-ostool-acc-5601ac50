@@ -107,6 +107,10 @@ begin
       project_id,'a0000000-0000-4000-8000-000000009044',
       500,0,0,0,0,0,0,500,0,0
     );
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'cost_value_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_OFFSETTING_COST_ERRORS';
+    end if;
     perform public.onexa_post_payroll_run(run_id,e,b,'2026-11');
     raise exception 'G37_OFFSETTING_COST_LINE_ERRORS_ACCEPTED';
   exception when others then
@@ -126,6 +130,32 @@ begin
     raise exception 'G37_ONE_HALALA_ACCOUNTING_DRIFT_ACCEPTED';
   exception when others then
     if sqlerrm <> 'ONEXA_PAYROLL_ACCOUNTING_EQUATION_MISMATCH' then raise; end if;
+  end;
+
+  begin
+    -- A missing positive cost receipt masked by a linked zero-cost line.
+    update public.hr_payroll_lines set cost_entry_id=null where id=l_id;
+    update public.cost_entries
+      set amount=0, meta=jsonb_build_object('source','hr_payroll',
+        'payroll_line_id','a0000000-0000-4000-8000-000000009045')
+      where id=cost_id;
+    insert into public.hr_payroll_lines(
+      id,run_id,tenant_id,employee_id,project_id,cost_entry_id,
+      gross_salary,overtime,unpaid_leave_deduction,sick_leave_deduction,
+      absence_deduction,late_deduction,gosi_employer,
+      net_salary,gosi_employee,loan_deduction
+    ) values (
+      'a0000000-0000-4000-8000-000000009045',run_id,'tenant-smoke-A',
+      employee_id,project_id,cost_id,0,0,0,0,0,0,0,0,0,0
+    );
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'cost_sync_pending' then
+      raise exception 'G37_VIEW_ACCEPTED_MASKED_MISSING_COST';
+    end if;
+    perform public.onexa_post_payroll_run(run_id,e,b,'2026-11');
+    raise exception 'G37_MASKED_MISSING_COST_ACCEPTED';
+  exception when others then
+    if sqlerrm <> 'ONEXA_PAYROLL_COST_SYNC_REQUIRED' then raise; end if;
   end;
 
   select count(*) into before_journals from public.onexa_journal_headers;
@@ -196,6 +226,46 @@ begin
   exception when others then
     if sqlerrm <> 'G37_TEST_ROLLBACK_MARKER' then raise; end if;
   end;
+
+  -- Preserve exact debit/credit totals while corrupting the actual GL receipt.
+  begin
+    update public.onexa_journal_lines set account_code='9999'
+    where journal_id=ledger and line_number=1;
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'journal_receipt_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_WRONG_GL_ACCOUNT';
+    end if;
+    raise exception 'G37_TEST_ROLLBACK_MARKER';
+  exception when others then
+    if sqlerrm <> 'G37_TEST_ROLLBACK_MARKER' then raise; end if;
+  end;
+  begin
+    update public.onexa_journal_lines set dimensions=dimensions-'project'
+    where journal_id=ledger and line_number=1;
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'journal_receipt_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_WRONG_GL_DIMENSION';
+    end if;
+    raise exception 'G37_TEST_ROLLBACK_MARKER';
+  exception when others then
+    if sqlerrm <> 'G37_TEST_ROLLBACK_MARKER' then raise; end if;
+  end;
+  begin
+    update public.onexa_account_role_mappings set is_active=false
+    where tenant_id='tenant-smoke-A' and legal_entity_id=e
+      and account_role='payroll_expense_or_project_cost';
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'journal_receipt_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_MISSING_ACCOUNT_MAPPING';
+    end if;
+    raise exception 'G37_TEST_ROLLBACK_MARKER';
+  exception when others then
+    if sqlerrm <> 'G37_TEST_ROLLBACK_MARKER' then raise; end if;
+  end;
+  if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+      where payroll_run_id=run_id) is distinct from 'reconciled' then
+    raise exception 'G37_VIEW_NOT_RECONCILED_AFTER_ROLLBACK';
+  end if;
 
   replay:=public.onexa_post_payroll_run(run_id,e,b,'2026-11');
   if replay is distinct from ledger then
