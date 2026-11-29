@@ -1,0 +1,12 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import ts from "typescript";
+const source=readFileSync("src/lib/accounting/trial-balance-import.ts","utf8");
+const out=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {prepareTrialBalanceImport:prepare}=await import("data:text/javascript;base64,"+Buffer.from(out).toString("base64"));
+assert.equal(prepare([{account_code:"A",debit:"0.10"},{account_code:"B",debit:"0.20"},{account_code:"C",credit:"0.30"}]).length,3);
+for(const bad of [[],[{account_code:"A",debit:1,credit:0.99}],[{account_code:"A",debit:0.001,credit:0.001}],[{account_code:"A",debit:"NaN",credit:"NaN"}],[{account_code:"A"},{account_code:"A"}],[{debit:1,credit:1}]]) assert.throws(()=>prepare(bad));
+const ui=readFileSync("src/routes/_authenticated/trial-balance/index.tsx","utf8");
+assert.ok(ui.includes('rpc("onexa_replace_imported_trial_balance"'));
+assert.ok(!ui.includes('.delete()') && !ui.includes('.insert('));
+console.log("Trial balance exact preview and atomic RPC-only replacement contract passed");
