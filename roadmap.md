@@ -1,6 +1,8 @@
 # ONEXA development acceptance
 
-- [ ] November 29 Phase 17 source-only: require a verified B4 posting registry receipt (tenant/entity/source/revision/canonical key) in the payroll dashboard and on first posting and retry, not just a UUID. Disposable tests inject missing registry, wrong key and revision. Hosted registry read permissions and real Gate7/8 Staging acceptance remain HOLD; no production writes.
+- [ ] November 29 Phase 18 source-only: independently constrain both Gate37 invoker views by explicit tenant and people/read authorization, revoke PUBLIC/anon grants, and execute effective ACL regression as authenticated PostgreSQL role with deliberately broad synthetic parent reads. Real hosted HR/GL RLS and restored Staging are still required. Existing configuration-gap query requires a valid tenant/people reader session; an owner without claims cannot infer global readiness from no rows. No hosted changes.
+
+- [x] November 29 Phase 17 source-only (PR #116, 5/5 CI passed): require a verified B4 posting registry receipt (tenant/entity/source/revision/canonical key) in the payroll dashboard and on first posting and retry, not just a UUID. Disposable tests inject missing registry, wrong key and revision. Hosted registry read permissions and real Gate7/8 Staging acceptance remain HOLD; no production writes.
 
 - [x] November 29 Phase 16 continuation (PR #115, 5/5 CI passed): compare exact ordered GL account codes, amounts, descriptions and entity/branch/project/department dimensions against current source and mappings; a changed mapping is a review signal, not proof of historic error. Show load/permission failures instead of zero payroll totals. Added disposable rollback cases for balanced but wrong account/dimension and missing mapping; Hosted Staging remains HOLD.
 

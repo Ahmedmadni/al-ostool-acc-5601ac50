@@ -353,4 +353,74 @@ begin
   raise notice 'Real Gate37 + real strict B4 smoke passed: paid, exact halalas, tenant isolation, unchanged retry, drift/period rejection';
 end;
 $gate37$;
+
+-- The preceding tests run as the disposable database owner. Exercise the
+-- real view and RPC ACLs as the actual authenticated PostgreSQL role too.
+-- The fixture intentionally allows broad parent reads; the views must
+-- independently constrain their results even under these loose grants.
+delete from public.fixture_module_grants
+where tenant_id='tenant-smoke-A'
+  and user_id='a0000000-0000-4000-8000-000000000013'
+  and module_key='people' and action in ('read','post');
+
+set local role authenticated;
+do $gate37_read_acl$
+declare
+  a constant uuid := 'a0000000-0000-4000-8000-000000009037';
+  e constant uuid := 'a0000000-0000-4000-8000-000000000001';
+  b constant uuid := 'a0000000-0000-4000-8000-000000000002';
+begin
+  if current_user <> 'authenticated' then
+    raise exception 'G37_AUTHENTICATED_ROLE_REQUIRED';
+  end if;
+  perform set_config('test.tenant_id','tenant-smoke-A',true);
+  perform set_config('test.user_id','a0000000-0000-4000-8000-000000000011',true);
+  if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+      where payroll_run_id=a) is distinct from 'reconciled' then
+    raise exception 'G37_AUTHORIZED_READER_CANNOT_RECONCILE';
+  end if;
+  if exists (select 1 from public.onexa_payroll_posting_configuration_gaps
+      where tenant_id<>'tenant-smoke-A') then
+    raise exception 'G37_CONFIGURATION_FOREIGN_TENANT_EXPOSED';
+  end if;
+  perform set_config('test.tenant_id','tenant-smoke-B',true);
+  perform set_config('test.user_id','b0000000-0000-4000-8000-000000000011',true);
+  if exists (select 1 from public.onexa_payroll_accounting_reconciliation
+      where payroll_run_id=a)
+    or exists (select 1 from public.onexa_payroll_posting_runs where payroll_run_id=a) then
+    raise exception 'G37_AUTHENTICATED_FOREIGN_PAYROLL_EXPOSED';
+  end if;
+  if (select count(*) from public.onexa_payroll_posting_configuration_gaps
+      where tenant_id='tenant-smoke-B') <> 4
+    or exists (select 1 from public.onexa_payroll_posting_configuration_gaps
+      where tenant_id<>'tenant-smoke-B') then
+    raise exception 'G37_CONFIGURATION_TENANT_FILTER_FAILED';
+  end if;
+  perform set_config('test.tenant_id','tenant-smoke-A',true);
+  perform set_config('test.user_id','a0000000-0000-4000-8000-000000000013',true);
+  if exists (select 1 from public.onexa_payroll_accounting_reconciliation)
+    or exists (select 1 from public.onexa_payroll_posting_configuration_gaps)
+    or exists (select 1 from public.onexa_payroll_posting_runs) then
+    raise exception 'G37_PAYROLL_READ_WITHOUT_MODULE_PERMISSION';
+  end if;
+  begin
+    perform public.onexa_post_payroll_run(a,e,b,'2026-11');
+    raise exception 'G37_PAYROLL_POST_WITHOUT_MODULE_PERMISSION';
+  exception when others then
+    if sqlerrm <> 'ONEXA_PAYROLL_POST_NOT_AUTHORIZED' then raise; end if;
+  end;
+  perform set_config('test.tenant_id','',true);
+  if exists (select 1 from public.onexa_payroll_accounting_reconciliation)
+    or exists (select 1 from public.onexa_payroll_posting_configuration_gaps) then
+    raise exception 'G37_PAYROLL_READ_WITHOUT_TENANT';
+  end if;
+  if has_table_privilege('authenticated','public.onexa_payroll_posting_runs','INSERT,UPDATE,DELETE')
+    or has_table_privilege('anon','public.onexa_payroll_accounting_reconciliation','SELECT')
+    or has_table_privilege('anon','public.onexa_payroll_posting_configuration_gaps','SELECT')
+    or has_function_privilege('anon','public.onexa_post_payroll_run(uuid,uuid,uuid,text)','EXECUTE') then
+    raise exception 'G37_UNSAFE_EFFECTIVE_ACL';
+  end if;
+end;
+$gate37_read_acl$;
+reset role;
 rollback;

@@ -114,6 +114,10 @@ with payroll as (
     and cost.project_id is not distinct from line.project_id
     and coalesce(cost.meta->>'source', '') = 'hr_payroll'
     and cost.meta->>'payroll_line_id' = line.id::text
+  -- Explicit tenant and module gate in addition to underlying invoker RLS.
+  where run.tenant_id = onexa_private.claim_tenant_id()
+    and auth.uid() is not null
+    and onexa_private.has_module_action(auth.uid(), 'people', 'read')
   group by run.id, run.tenant_id, run.run_no, run.period_year, run.period_month,
     run.status, run.attendance_period_id
 )
@@ -290,7 +294,10 @@ left join public.onexa_account_role_mappings mapping
  and mapping.legal_entity_id = entity.id
  and mapping.account_role = required.account_role
  and mapping.is_active = true
-where entity.is_active = true and mapping.id is null;
+where entity.is_active = true and mapping.id is null
+  and entity.tenant_id = onexa_private.claim_tenant_id()
+  and auth.uid() is not null
+  and onexa_private.has_module_action(auth.uid(), 'people', 'read');
 
 create or replace function public.onexa_post_payroll_run(
   _payroll_run_id uuid,
@@ -639,7 +646,9 @@ begin
 end;
 $$;
 
-revoke all on table public.onexa_payroll_posting_runs from anon, authenticated;
+revoke all on table public.onexa_payroll_posting_runs from public, anon, authenticated;
+revoke all on table public.onexa_payroll_accounting_reconciliation from public, anon, authenticated;
+revoke all on table public.onexa_payroll_posting_configuration_gaps from public, anon, authenticated;
 grant select on table public.onexa_payroll_posting_runs to authenticated;
 grant select on table public.onexa_payroll_accounting_reconciliation to authenticated;
 grant select on table public.onexa_payroll_posting_configuration_gaps to authenticated;

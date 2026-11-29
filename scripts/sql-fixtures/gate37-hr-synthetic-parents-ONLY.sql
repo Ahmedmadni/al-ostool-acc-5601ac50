@@ -102,3 +102,9 @@ insert into public.hr_payroll_lines(
  'a0000000-0000-4000-8000-000000009041',
  1000,0,0,0,0,0,0,1000,0,0
 );
+
+-- Deliberately broad read privileges on fake HR parents to prove that the
+-- actual security_invoker views enforce their own tenant/module predicates.
+-- This is NOT a production grant or a simulation of real HR RLS.
+grant select on public.hr_payroll_runs, public.hr_payroll_lines,
+  public.hr_employees, public.projects, public.cost_entries to authenticated;
