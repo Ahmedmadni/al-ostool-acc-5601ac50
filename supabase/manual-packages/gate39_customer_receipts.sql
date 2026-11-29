@@ -51,24 +51,91 @@ create policy onexa_receipt_allocations_read on public.onexa_customer_receipt_al
     and onexa_private.has_module_action(auth.uid(), 'sales', 'read')
   );
 
+-- Current-state receipt evidence. Historical allocations are never deleted.
+create or replace view public.onexa_customer_receipt_allocation_evidence
+with (security_invoker = true) as
+select a.tenant_id,a.legal_entity_id,a.customer_id,a.invoice_id,a.receipt_id,a.amount,
+  case
+    when p.document_id is null or d.id is null or h.id is null or i.id is null
+      or p.amount is distinct from d.gross_total
+      or p.source_revision is distinct from d.revision
+      or d.branch_id is distinct from i.branch_id
+      or d.currency is distinct from i.currency
+      or h.total_debit is distinct from p.amount
+      or h.total_credit is distinct from p.amount
+      or h.accounting_date is distinct from d.accounting_date
+      or d.posted_journal_id is distinct from p.journal_id
+      or not exists (
+        select 1 from public.onexa_posting_registry r
+        where r.journal_id=h.id and r.tenant_id=h.tenant_id
+          and r.legal_entity_id=h.legal_entity_id and r.source_document_type=h.source_document_type
+          and r.source_document_id=h.source_document_id and r.source_revision=h.source_revision
+          and r.idempotency_key=concat_ws(':','onexa-posting-v1',h.tenant_id,h.legal_entity_id::text,h.source_document_type,h.source_document_id,h.source_revision::text)
+      ) then 'invalid'
+    when h.state='posted' and h.reversal_journal_id is null and d.status='posted' then 'active'
+    when h.state='reversed' and d.status in ('posted','reversed') and exists (
+      select 1 from public.onexa_journal_headers rev
+      join public.onexa_posting_registry rr on rr.journal_id=rev.id
+        and rr.tenant_id=rev.tenant_id and rr.legal_entity_id=rev.legal_entity_id
+        and rr.source_document_type=rev.source_document_type and rr.source_document_id=rev.source_document_id
+        and rr.source_revision=rev.source_revision
+        and rr.idempotency_key=concat_ws(':','onexa-posting-v1',rev.tenant_id,rev.legal_entity_id::text,rev.source_document_type,rev.source_document_id,rev.source_revision::text)
+      where rev.id=h.reversal_journal_id and rev.reversal_of_id=h.id
+        and rev.tenant_id=h.tenant_id and rev.legal_entity_id=h.legal_entity_id
+        and rev.currency=h.currency and rev.state='posted' and rev.reversal_journal_id is null
+        and rev.source_document_type='journal_reversal' and rev.source_document_id=h.id::text
+        and rev.source_revision=1 and rev.total_debit=h.total_credit and rev.total_credit=h.total_debit
+    ) then 'reversed'
+    else 'invalid'
+  end as evidence_status
+from public.onexa_customer_receipt_allocations a
+left join public.onexa_customer_receipt_postings p on p.document_id=a.receipt_id
+  and p.tenant_id=a.tenant_id and p.legal_entity_id=a.legal_entity_id and p.customer_id=a.customer_id
+left join public.onexa_business_documents d on d.id=p.document_id
+  and d.tenant_id=p.tenant_id and d.legal_entity_id=p.legal_entity_id
+  and d.party_id=p.customer_id and d.party_type='customer'
+  and d.document_type='customer_receipt' and d.module_key='sales'
+left join public.onexa_business_documents i on i.id=a.invoice_id
+  and i.tenant_id=a.tenant_id and i.legal_entity_id=a.legal_entity_id
+  and i.party_id=a.customer_id and i.party_type='customer' and i.document_type='sales_invoice'
+left join public.onexa_journal_headers h on h.id=p.journal_id
+  and h.tenant_id=p.tenant_id and h.legal_entity_id=p.legal_entity_id
+  and h.source_document_type='customer_receipt' and h.source_document_id=p.document_id::text
+  and h.source_revision=p.source_revision and h.currency=d.currency
+where a.tenant_id=onexa_private.claim_tenant_id()
+  and auth.uid() is not null and onexa_private.has_module_action(auth.uid(),'sales','read') is true;
+
 create or replace view public.onexa_customer_receivables_reconciliation
 with (security_invoker = true) as
 select invoice.id as invoice_id, invoice.tenant_id, invoice.legal_entity_id,
   invoice.branch_id, invoice.party_id as customer_id, invoice.document_number,
   invoice.currency, invoice.due_date, invoice.gross_total as invoiced_amount,
-  coalesce(sum(allocation.amount), 0)::numeric(20,4) as collected_amount,
-  (invoice.gross_total - coalesce(sum(allocation.amount), 0))::numeric(20,4) as outstanding_amount,
+  coalesce(collected.amount,0)::numeric(20,4) as collected_amount,
+  (invoice.gross_total-coalesce(collected.amount,0))::numeric(20,4) as outstanding_amount,
   case when invoice.status <> 'posted' then 'invoice_not_posted'
-       when invoice.posted_journal_id is distinct from sales.journal_id then 'invoice_journal_mismatch'
-       when coalesce(sum(allocation.amount), 0) > invoice.gross_total + 0.01 then 'overallocated'
+       when sales.journal_id is null or invoice.posted_journal_id is distinct from sales.journal_id then 'invoice_journal_mismatch'
+       when journal.id is null then 'invoice_journal_reversed_or_missing'
+       when collected.invalid_count>0 then 'allocation_evidence_invalid'
+       when coalesce(collected.amount,0)>invoice.gross_total then 'overallocated'
        else 'reconciled' end as reconciliation_status
 from public.onexa_business_documents invoice
-left join public.onexa_sales_posting_runs sales on sales.document_id = invoice.id
-  and sales.tenant_id = invoice.tenant_id
-left join public.onexa_customer_receipt_allocations allocation on allocation.invoice_id = invoice.id
-  and allocation.tenant_id = invoice.tenant_id
-where invoice.document_type = 'sales_invoice'
-group by invoice.id, sales.journal_id;
+left join public.onexa_sales_posting_runs sales on sales.document_id=invoice.id
+  and sales.tenant_id=invoice.tenant_id and sales.legal_entity_id=invoice.legal_entity_id
+  and sales.source_revision=invoice.revision and sales.receivable_amount=invoice.gross_total
+left join public.onexa_journal_headers journal on journal.id=invoice.posted_journal_id
+  and journal.tenant_id=invoice.tenant_id and journal.legal_entity_id=invoice.legal_entity_id
+  and journal.source_document_type='sales_invoice' and journal.source_document_id=invoice.id::text
+  and journal.source_revision=invoice.revision and journal.currency=invoice.currency
+  and journal.accounting_date=invoice.accounting_date
+  and journal.state='posted' and journal.reversal_journal_id is null
+left join lateral (
+  select sum(a.amount) filter(where a.evidence_status='active') amount,
+    count(*) filter(where a.evidence_status='invalid') invalid_count
+  from public.onexa_customer_receipt_allocation_evidence a
+  where a.invoice_id=invoice.id and a.tenant_id=invoice.tenant_id
+) collected on true
+where invoice.document_type='sales_invoice' and invoice.tenant_id=onexa_private.claim_tenant_id()
+  and auth.uid() is not null and onexa_private.has_module_action(auth.uid(),'sales','read') is true;
 
 create or replace view public.onexa_customer_receipt_configuration_gaps
 with (security_invoker = true) as
@@ -97,7 +164,9 @@ declare
   _dimensions jsonb;
 begin
   if _actor is null or nullif(_tenant, '') is null then raise exception 'ONEXA_AUTHENTICATED_TENANT_REQUIRED'; end if;
-  if not onexa_private.has_module_action(_actor, 'sales', 'post') then
+  if onexa_private.has_module_action(_actor, 'sales', 'post') is not true
+    or onexa_private.has_module_action(_actor, 'sales', 'read') is not true
+    or onexa_private.is_active_member(_actor) is not true then
     raise exception 'ONEXA_RECEIPT_POST_NOT_AUTHORIZED';
   end if;
   if coalesce(btrim(_period_code), '') !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then
@@ -171,9 +240,22 @@ begin
       where document_id = _invoice.id and tenant_id = _tenant
         and journal_id = _invoice.posted_journal_id;
     if not found then raise exception 'ONEXA_RECEIPT_INVOICE_LEDGER_MISSING'; end if;
-    select coalesce(sum(amount), 0) into _allocated
-      from public.onexa_customer_receipt_allocations
-      where tenant_id = _tenant and invoice_id = _invoice.id;
+    -- Refuse invalid source evidence rather than treating it as unpaid.
+    -- Lock the original invoice journal against a concurrent reversal.
+    perform 1 from public.onexa_journal_headers
+      where id=_invoice.posted_journal_id and tenant_id=_tenant
+        and legal_entity_id=_invoice.legal_entity_id and state='posted'
+        and reversal_journal_id is null and source_document_type='sales_invoice'
+        and source_document_id=_invoice.id::text and source_revision=_invoice.revision
+        and currency=_invoice.currency and accounting_date=_invoice.accounting_date for share;
+    if not found then raise exception 'ONEXA_RECEIPT_INVOICE_JOURNAL_REVERSED_OR_MISSING'; end if;
+    if exists(select 1 from public.onexa_customer_receipt_allocation_evidence a
+      where a.tenant_id=_tenant and a.invoice_id=_invoice.id and a.evidence_status='invalid') then
+      raise exception 'ONEXA_RECEIPT_ALLOCATION_EVIDENCE_INVALID';
+    end if;
+    select coalesce(sum(amount),0) into _allocated
+      from public.onexa_customer_receipt_allocation_evidence
+      where tenant_id=_tenant and invoice_id=_invoice.id and evidence_status='active';
     if _allocated + _allocation.amount > _invoice.gross_total then
       raise exception 'ONEXA_RECEIPT_INVOICE_OVERPAYMENT';
     end if;
@@ -247,7 +329,8 @@ revoke all on public.onexa_customer_receipt_postings from anon, authenticated;
 revoke all on public.onexa_customer_receipt_allocations from anon, authenticated;
 grant select on public.onexa_customer_receipt_postings to authenticated;
 grant select on public.onexa_customer_receipt_allocations to authenticated;
-grant select on public.onexa_customer_receivables_reconciliation to authenticated;
+revoke all on public.onexa_customer_receipt_allocation_evidence,public.onexa_customer_receivables_reconciliation from public,anon,authenticated;
+grant select on public.onexa_customer_receipt_allocation_evidence,public.onexa_customer_receivables_reconciliation to authenticated;
 grant select on public.onexa_customer_receipt_configuration_gaps to authenticated;
 revoke all on function public.onexa_post_customer_receipt(uuid,text) from public, anon;
 grant execute on function public.onexa_post_customer_receipt(uuid,text) to authenticated;

@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 27 source-only: Gate39 current receivable reconciliation and authoritative allocation guard share active/reversed/invalid evidence classification. Reversed receipt restores outstanding amount without deleting allocation history; invalid receipt evidence blocks additional collection. Synthetic actual B4/G39 CI pending; actual parent RLS, source receipt completeness, historical as-of balances and independent Staging acceptance remain required. No hosted changes.
+
 - [ ] November 29 Phase 25 source-only: read-only close diagnostic by tenant/entity/period inspects all posted currencies, pending native business and manual journal backlog, receipt linkage, manual journal date/period mapping, earlier open and overlapping fiscal periods. Observed checks clear is never close authorization; opening balances, source coverage, reconciliation, tax, cutoff and entity RBAC require independent Staging review. No close command or production change. CI pending.
 
 - [x] November 29 Phase 24 continuation (#123, CI 5/5): classify B4 accounts within the same database read snapshot; reject ambiguous/unknown classifications. Exact BigInt preview separates period income-account activity from cumulative closing balances and includes cumulative unclosed income once in equity. This is not a certified income statement: opening history and closing-entry policy remain unverified. Runtime flag stays off; CI pending.

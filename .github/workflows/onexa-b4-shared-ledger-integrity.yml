@@ -116,3 +116,9 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_b4_close_precheck_REVIEW_ONLY.sql
       - name: Verify all-currency checks, backlog, receipts and no false close authorization
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/onexa-b4-close-precheck-smoke.sql
+      - name: Prepare synthetic Gate35 invoice receipt parent
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate39-receivables-parents-ONLY.sql
+      - name: Compile actual Gate39 receipt and reconciliation package
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate39_customer_receipts.sql
+      - name: Verify reversed customer receipt restores balance and recollection retains history
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate39-receivables-reversal-smoke.sql
