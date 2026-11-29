@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -39,6 +39,25 @@ begin
       and quantity_difference=0 and value_difference=0
       and not opening_balance_certified and not physical_count_certified) then
    raise exception 'G65_ROLLFORWARD_FALSE_OR_MISSING'; end if;
+ select updated_at into observed_at from public.onexa_inventory_balances where item_id=item;
+ preview:=public.onexa_preview_inventory_count(e,b,wh,item,'SAR','5',now(),'synthetic count','6','60',observed_at);
+ if preview->>'difference_kind' is distinct from 'shortage'
+   or (preview->>'quantity_difference')::numeric<>-1
+   or (preview->>'estimated_shortage_value')::numeric<>10
+   or preview->>'adjustment_authorized' is distinct from 'false'
+   or preview->>'physical_count_certified' is distinct from 'false' then
+   raise exception 'G65_COUNT_SHORTAGE_PREVIEW_INVALID'; end if;
+ preview:=public.onexa_preview_inventory_count(e,b,wh,item,'SAR','7',now(),'synthetic count','6','60',observed_at);
+ if preview->>'difference_kind' is distinct from 'excess'
+   or preview->>'estimated_shortage_value' is not null
+   or preview->>'excess_valuation_required' is distinct from 'true' then
+   raise exception 'G65_COUNT_EXCESS_VALUATION_GUESSED'; end if;
+ begin
+  perform public.onexa_preview_inventory_count(e,b,wh,item,'SAR','5',now(),'synthetic count','7','60',observed_at);
+  raise exception 'G65_STALE_COUNT_ACCEPTED';
+ exception when others then if sqlerrm<>'ONEXA_INVENTORY_COUNT_STALE_SNAPSHOT' then raise; end if; end;
+ if not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60) then
+   raise exception 'G65_COUNT_PREVIEW_MUTATED_BALANCE'; end if;
  begin
   update public.onexa_inventory_balances set inventory_value=61 where item_id=item;
   if not exists(select 1 from public.onexa_inventory_stock_rollforward
