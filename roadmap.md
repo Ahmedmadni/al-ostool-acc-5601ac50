@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 23 source-only: independent B4 trial balance read RPC by legal entity, fiscal period and currency; retain historical original plus reversal, expose opening/movements/closing as exact decimal strings and reject inconsistent ledger receipts. Synthetic real-B4 CI pending. Imported TB remains distinct. No UI switch or hosted changes; restored Staging and entity authorization/coverage/finance signoff required.
+
 - [ ] November 29 Phase 21 source-only: prevent incomplete/error trial-balance reports, paginate imported snapshots, resolve each account once (including inactive historical detail accounts), reject mixed periods/unmapped nonzero balances and exact SAR imbalance, and replace fictitious denominator=1 KPI values with unavailable ratios. This is imported trial balance reporting, not authoritative B4 GL reporting. Atomic import replacement and verified GL reporting remain separate work. CI pending; no hosted writes.
 
 - [x] November 29 Phase 20 continuation: apply the same fiscal-period row SHARE lock to the strict B4 shared posting review candidate and identical disposable fixture, covering all publishers. Real concurrent closing UPDATE must hit a lock timeout during an in-flight post; a new post after closure must fail. CI accepted (#119); restored Staging acceptance pending; no hosted SQL applied.
