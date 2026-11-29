@@ -267,6 +267,41 @@ begin
     raise exception 'G37_VIEW_NOT_RECONCILED_AFTER_ROLLBACK';
   end if;
 
+  begin
+    update public.onexa_posting_registry set source_revision=2 where journal_id=ledger;
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'journal_receipt_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_WRONG_REGISTRY_REVISION';
+    end if;
+    perform public.onexa_post_payroll_run(run_id,e,b,'2026-11');
+    raise exception 'G37_REPLAY_ACCEPTED_WRONG_REGISTRY_REVISION';
+  exception when others then
+    if sqlerrm <> 'ONEXA_PAYROLL_POSTING_RETRY_CONFLICT' then raise; end if;
+  end;
+  begin
+    delete from public.onexa_posting_registry where journal_id=ledger;
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'journal_receipt_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_MISSING_REGISTRY';
+    end if;
+    perform public.onexa_post_payroll_run(run_id,e,b,'2026-11');
+    raise exception 'G37_REPLAY_ACCEPTED_MISSING_REGISTRY';
+  exception when others then
+    if sqlerrm <> 'ONEXA_PAYROLL_POSTING_RETRY_CONFLICT' then raise; end if;
+  end;
+  begin
+    update public.onexa_posting_registry set idempotency_key=idempotency_key || ':wrong'
+    where journal_id=ledger;
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'journal_receipt_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_WRONG_REGISTRY_KEY';
+    end if;
+    perform public.onexa_post_payroll_run(run_id,e,b,'2026-11');
+    raise exception 'G37_REPLAY_ACCEPTED_WRONG_REGISTRY_KEY';
+  exception when others then
+    if sqlerrm <> 'ONEXA_PAYROLL_POSTING_RETRY_CONFLICT' then raise; end if;
+  end;
+
   replay:=public.onexa_post_payroll_run(run_id,e,b,'2026-11');
   if replay is distinct from ledger then
     raise exception 'G37_IDENTICAL_REPLAY_NOT_IDEMPOTENT';

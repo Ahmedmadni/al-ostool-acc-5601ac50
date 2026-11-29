@@ -65,6 +65,20 @@ for (const marker of [
   "G37_VIEW_ACCEPTED_MISSING_ACCOUNT_MAPPING",
   "G37_VIEW_NOT_RECONCILED_AFTER_ROLLBACK",
 ]) assert.ok(realB4Integration.includes(marker), "Exact GL receipt regression missing: "+marker);
+for (const marker of [
+  "posted_registry.journal_id is null",
+  "registry.idempotency_key=concat_ws",
+  "ONEXA_PAYROLL_POSTING_RECEIPT_INVALID",
+  "where h.id = _journal_id",
+]) assert.ok(sql.includes(marker), "First/replayed B4 registry receipt verification missing: "+marker);
+for (const marker of [
+  "G37_VIEW_ACCEPTED_WRONG_REGISTRY_REVISION",
+  "G37_VIEW_ACCEPTED_MISSING_REGISTRY",
+  "G37_VIEW_ACCEPTED_WRONG_REGISTRY_KEY",
+  "G37_REPLAY_ACCEPTED_WRONG_REGISTRY_REVISION",
+  "G37_REPLAY_ACCEPTED_MISSING_REGISTRY",
+  "G37_REPLAY_ACCEPTED_WRONG_REGISTRY_KEY",
+]) assert.ok(realB4Integration.includes(marker), "Registry integrity regression missing: "+marker);
 assert.ok(!sql.includes("  payroll.*,"), "Do not reorder an existing view using payroll.* during CREATE OR REPLACE VIEW");
 for (const marker of [
   "G37_POSTED_JOURNAL_NOT_ACTUALLY_RECONCILED",
