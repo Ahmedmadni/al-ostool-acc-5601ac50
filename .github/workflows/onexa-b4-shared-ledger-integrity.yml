@@ -142,3 +142,11 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate65_inventory_gl_posting.sql
       - name: Verify weighted-average stock value and exact movement receipts
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate65-inventory-integrity-smoke.sql
+      - name: Extend disposable invoice receipt parents
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate35-gate36-invoice-parents-ONLY.sql
+      - name: Compile actual Gate35 and Gate36
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate35_sales_inventory_posting.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate36_procurement_inventory_posting.sql
+      - name: Verify purchase receipt, sales COGS, exact GL and stock reversal hold
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate35-gate36-invoice-integrity-smoke.sql

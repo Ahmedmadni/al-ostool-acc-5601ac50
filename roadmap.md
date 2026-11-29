@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 29 continuation: G35/G36 verify canonical registry, original exact GL line snapshot and per-source stock movement scope and quantity on post/replay. Block generic GL reversal of stock-bearing invoices until compensated stock reversal exists. Old journals without snapshot require independent evidence; synthetic actual G35/G36/B4 tests pending. Staging and actual approval/RLS/stock history remain required; no production changes.
+
 - [ ] November 29 Phase 29 source-only: exact Gate65 stock movement identity/quantity/value per document line and GL account/dimension/registry receipt checks on first post and replay. Historical snapshots without original mapping evidence require review. Actual B4/G65 with synthetic stock parents and explicit approval STUB; real Gate64 and hosted RLS Staging UAT, full G35/G36 inventory source coverage and stock rollforward still required. No hosted changes; CI pending.
 
 - [x] November 29 Phase 28 source-only (#127, CI 5/5): exact Gate38 depreciation receipt evidence by source/date/revision/period, original snapshotted accounts, registry, two GL lines and dimensions. Old snapshots without account evidence and reversed history block new depreciation pending supervised correction; no automatic repair or repost. Exact register rollforward/NBV and no one-cent writeoff. Actual B4/G38 against synthetic register CI pending; restored Staging and opening/asset mapping/precision policy approval required. No hosted changes.

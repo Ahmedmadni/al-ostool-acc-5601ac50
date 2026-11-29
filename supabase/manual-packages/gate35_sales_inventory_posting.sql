@@ -132,6 +132,23 @@ create policy onexa_sales_posting_runs_select_tenant
     and onexa_private.has_module_action(auth.uid(), 'sales', 'read')
   );
 
+-- Stock-bearing invoices need a dedicated compensating stock workflow.
+create or replace function public.onexa_guard_invoice_stock_reversal()
+returns trigger language plpgsql security definer set search_path=pg_catalog,public as $
+begin
+  if old.source_document_type in ('sales_invoice','purchase_invoice') and exists(
+    select 1 from public.onexa_inventory_movements m where m.journal_id=old.id
+      and m.tenant_id=old.tenant_id and m.legal_entity_id=old.legal_entity_id
+  ) then raise exception 'ONEXA_INVOICE_STOCK_COMPENSATION_REQUIRED'; end if;
+  return new;
+end;
+$;
+drop trigger if exists onexa_guard_invoice_stock_reversal on public.onexa_journal_headers;
+create trigger onexa_guard_invoice_stock_reversal before update on public.onexa_journal_headers
+for each row when (old.state='posted' and new.state='reversed')
+execute function public.onexa_guard_invoice_stock_reversal();
+revoke all on function public.onexa_guard_invoice_stock_reversal() from public,anon,authenticated;
+
 create or replace view public.onexa_inventory_stock_valuation
 with (security_invoker = true)
 as
@@ -189,19 +206,65 @@ select
   case
     when document.status <> 'posted' then 'not_posted'
     when document.posted_journal_id is null or run.journal_id is null then 'journal_missing'
+    when document.posted_journal_id is distinct from run.journal_id then 'journal_mismatch'
+    when journal.id is null then 'journal_reversed_or_missing'
+    when run.source_revision is distinct from document.revision
+      or journal.source_document_type is distinct from document.document_type
+      or journal.source_document_id is distinct from document.id::text
+      or journal.source_revision is distinct from document.revision
+      or journal.currency is distinct from document.currency
+      or journal.accounting_date is distinct from document.accounting_date
+      or journal.total_debit is distinct from document.gross_total+run.inventory_cost
+      or journal.total_credit is distinct from journal.total_debit
+      then 'journal_source_mismatch'
+    when not exists(select 1 from public.onexa_posting_registry r
+      where r.journal_id=journal.id and r.tenant_id=document.tenant_id
+        and r.legal_entity_id=document.legal_entity_id and r.source_document_type=document.document_type
+        and r.source_document_id=document.id::text and r.source_revision=document.revision
+        and r.idempotency_key=concat_ws(':','onexa-posting-v1',document.tenant_id,document.legal_entity_id::text,
+          document.document_type,document.id::text,document.revision::text))
+      then 'registry_mismatch'
+    when journal.source_snapshot->'expected_gl_lines' is null then 'historical_mapping_unverified'
+    when journal.source_snapshot->'expected_gl_lines' is distinct from (
+      select jsonb_agg(jsonb_build_object('account_code',l.account_code,'debit',l.debit,'credit',l.credit,
+        'description',l.description,'dimensions',l.dimensions) order by l.line_number)
+      from public.onexa_journal_lines l where l.journal_id=journal.id and l.tenant_id=document.tenant_id)
+      or exists(select 1 from public.onexa_journal_lines l where l.journal_id=journal.id and l.tenant_id is distinct from document.tenant_id)
+      then 'journal_line_mismatch'
     when abs(document.gross_total - ((document.subtotal - document.discount_total) + document.tax_total)) > 0.01 then 'invoice_unbalanced'
     when coalesce(expected.expected_movement_count, 0) <> coalesce(movement.movement_count, 0) then 'stock_movement_missing'
     when abs(coalesce(run.inventory_cost, 0) - coalesce(movement.issued_inventory_value, 0)) > 0.01 then 'inventory_value_mismatch'
+    when (select count(*) from public.onexa_inventory_movements m where m.source_document_id=document.id)
+          <>coalesce(expected.expected_movement_count,0)
+      or exists(select 1 from public.onexa_business_document_lines l
+        where l.document_id=document.id and (l.tenant_id is distinct from document.tenant_id
+          or (l.item_id is not null and (select count(*) from public.onexa_inventory_movements m
+            where m.source_document_id=document.id and m.source_document_line_id=l.id
+              and m.tenant_id=document.tenant_id and m.legal_entity_id=document.legal_entity_id
+              and m.branch_id=document.branch_id and m.warehouse_id=l.warehouse_id and m.item_id=l.item_id
+              and m.valuation_currency=document.currency and m.source_revision=document.revision
+              and m.journal_id=journal.id and m.movement_type='sale_issue'
+              and m.quantity_delta=-l.quantity
+              and m.value_delta<=0
+              and m.unit_cost=round(abs(m.value_delta)/nullif(l.quantity,0),6))<>1)))
+      then 'movement_line_mismatch'
     else 'reconciled'
   end as reconciliation_status
 from public.onexa_business_documents document
 left join public.onexa_sales_posting_runs run
   on run.document_id = document.id and run.tenant_id = document.tenant_id
+  and run.legal_entity_id=document.legal_entity_id
+left join public.onexa_journal_headers journal on journal.id=run.journal_id
+  and journal.tenant_id=document.tenant_id and journal.legal_entity_id=document.legal_entity_id
+  and journal.state='posted' and journal.reversal_journal_id is null
 left join movement_totals movement
   on movement.source_document_id = document.id and movement.tenant_id = document.tenant_id
 left join expected_lines expected
   on expected.document_id = document.id and expected.tenant_id = document.tenant_id
-where document.document_type = 'sales_invoice';
+where document.document_type = 'sales_invoice' and document.module_key='sales'
+  and document.tenant_id=onexa_private.claim_tenant_id() and auth.uid() is not null
+  and onexa_private.is_active_member(auth.uid()) is true
+  and onexa_private.has_module_action(auth.uid(),'sales','read') is true;
 
 create or replace view public.onexa_sales_posting_configuration_gaps
 with (security_invoker = true)
@@ -258,7 +321,9 @@ begin
   if _actor is null or nullif(_tenant_id, '') is null then
     raise exception 'ONEXA_AUTHENTICATED_TENANT_REQUIRED';
   end if;
-  if not onexa_private.has_module_action(_actor, 'sales', 'post') then
+  if onexa_private.has_module_action(_actor, 'sales', 'post') is not true
+    or onexa_private.has_module_action(_actor,'sales','read') is not true
+    or onexa_private.is_active_member(_actor) is not true then
     raise exception 'ONEXA_SALES_POST_NOT_AUTHORIZED';
   end if;
   if nullif(btrim(_period_code), '') is null then
@@ -274,6 +339,13 @@ begin
 
   if not found then raise exception 'ONEXA_DOCUMENT_NOT_FOUND'; end if;
   if _document.status = 'posted' and _document.posted_journal_id is not null then
+    if not exists(select 1 from public.onexa_sales_inventory_reconciliation v where v.document_id=_document.id
+      and v.tenant_id=_tenant_id and v.reconciliation_status='reconciled')
+      or not exists(select 1 from public.onexa_journal_headers h join public.onexa_fiscal_periods p on p.id=h.fiscal_period_id
+        where h.id=_document.posted_journal_id and p.tenant_id=_tenant_id and p.legal_entity_id=_document.legal_entity_id
+          and p.period_code=btrim(_period_code) and h.accounting_date between p.starts_on and p.ends_on) then
+      raise exception 'ONEXA_SALES_RECEIPT_INVALID';
+    end if;
     return _document.posted_journal_id;
   end if;
   if _document.document_type <> 'sales_invoice' or _document.module_key <> 'sales' then
@@ -453,6 +525,7 @@ begin
     _source_snapshot => coalesce(_document.source_snapshot, '{}'::jsonb) || jsonb_build_object(
       'document_number', _document.document_number,
       'inventory_cost', _inventory_cost,
+      'expected_gl_lines', _journal_lines,
       'posting_contract_version', 'sales-v1'
     ),
     _accounting_date => _document.accounting_date,
@@ -486,6 +559,10 @@ begin
   where id = _document.id and tenant_id = _tenant_id and status = 'approved';
 
   if not found then raise exception 'ONEXA_DOCUMENT_POST_STATUS_UPDATE_FAILED'; end if;
+  if not exists(select 1 from public.onexa_sales_inventory_reconciliation v where v.document_id=_document.id
+    and v.tenant_id=_tenant_id and v.reconciliation_status='reconciled') then
+    raise exception 'ONEXA_SALES_RECEIPT_INVALID';
+  end if;
 
   insert into public.onexa_business_document_events (
     tenant_id, document_id, event_type, from_status, to_status,
@@ -513,6 +590,7 @@ grant select on table public.onexa_inventory_balances to authenticated;
 grant select on table public.onexa_inventory_movements to authenticated;
 grant select on table public.onexa_sales_posting_runs to authenticated;
 grant select on table public.onexa_inventory_stock_valuation to authenticated;
+revoke all on table public.onexa_sales_inventory_reconciliation from public,anon,authenticated;
 grant select on table public.onexa_sales_inventory_reconciliation to authenticated;
 grant select on table public.onexa_sales_posting_configuration_gaps to authenticated;
 
