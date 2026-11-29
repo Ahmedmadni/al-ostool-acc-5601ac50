@@ -6,7 +6,7 @@ import { PageHeader, KpiCard } from "@/components/layout/page-header";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { fetchCoa, fetchPeriods, fetchTrialBalance, statementSummary } from "@/lib/financials";
+import { fetchCoa, fetchPeriods, reportReadiness, fetchTrialBalance, statementSummary, sumMatchingAccounts, type CoaRow, type TbRow } from "@/lib/financials";
 import { fmtSAR } from "@/lib/format";
 import { exportToExcel } from "@/lib/export";
 import { Waves, ArrowUpRight, ArrowDownRight, FileSpreadsheet } from "lucide-react";
@@ -21,7 +21,8 @@ function monthRange(period: string) {
 }
 
 function Page() {
-  const { data: periods = [] } = useQuery({ queryKey: ["cf-periods"], queryFn: fetchPeriods });
+  const periodsQuery = useQuery({ queryKey: ["cf-periods"], queryFn: fetchPeriods });
+  const periods = periodsQuery.data ?? [];
   const [period, setPeriod] = useState<string>("");
   const activePeriod = period || periods[0] || "";
 
@@ -32,29 +33,39 @@ function Page() {
   const previousPeriod = periodIndex >= 0 ? periods[periodIndex + 1] : undefined;
   const hasComparison = !!previousPeriod;
 
-  const { data: coa = [] } = useQuery({ queryKey: ["cf-coa"], queryFn: fetchCoa });
-  const { data: tb = [] } = useQuery({
+  const coaQuery = useQuery({ queryKey: ["cf-coa"], queryFn: fetchCoa });
+  const tbQuery = useQuery({
     queryKey: ["cf-tb", activePeriod],
     queryFn: () => fetchTrialBalance(activePeriod || undefined),
-    enabled: !!activePeriod || periods.length === 0,
+    enabled: !!activePeriod,
   });
-  const { data: prevTb } = useQuery({
+  const prevQuery = useQuery({
     queryKey: ["cf-tb", previousPeriod],
     queryFn: () => fetchTrialBalance(previousPeriod),
     enabled: hasComparison,
   });
   // Real fixed-asset acquisitions during the period (actual cost, actual purchase
   // date) — not a percentage of the total fixed-asset balance.
-  const { data: assetsAcquired = [] } = useQuery({
+  const assetsQuery = useQuery({
     queryKey: ["cf-fixed-assets", activePeriod],
     queryFn: async () => {
       const { start, end } = monthRange(activePeriod);
-      const { data } = await supabase.from("fixed_assets").select("cost, purchase_date")
+      const { data, error } = await supabase.from("fixed_assets").select("cost, purchase_date")
         .gte("purchase_date", start).lte("purchase_date", end);
+      if (error) throw error;
       return data ?? [];
     },
     enabled: !!activePeriod,
   });
+
+  const coa = coaQuery.data ?? [];
+  const tb = tbQuery.data ?? [];
+  const prevTb = prevQuery.data;
+  const assetsAcquired = assetsQuery.data ?? [];
+  if (periodsQuery.isError || coaQuery.isError || tbQuery.isError || prevQuery.isError || assetsQuery.isError) return <Card role="alert" className="p-5 text-destructive">تعذر تحميل البيانات المالية. لا يمكن اعتماد التقرير.</Card>;
+  if (periodsQuery.isLoading || coaQuery.isLoading || tbQuery.isLoading || prevQuery.isLoading || assetsQuery.isLoading) return <Card role="status" className="p-5">جارٍ تحميل البيانات المالية…</Card>;
+  const issue = reportReadiness(coa, tb, activePeriod) || (previousPeriod && prevTb ? reportReadiness(coa, prevTb, previousPeriod) : null);
+  if (issue) return <Card role="alert" className="p-5 text-destructive">{issue}</Card>;
 
   const s = statementSummary(coa, tb);
   const depreciation = sumByCoaPattern(coa, tb, "operating_expenses", /إهلاك|depreciation|amortiz/i);
@@ -166,24 +177,7 @@ function Page() {
   );
 }
 
-function sumByCoaPattern(coa: any[], tb: any[], category: string, pattern: RegExp): number {
-  const idx = new Map<string, { debit: number; credit: number }>();
-  for (const r of tb) {
-    if (r.account_id) {
-      const cur = idx.get(r.account_id) ?? { debit: 0, credit: 0 };
-      cur.debit += Number(r.debit ?? 0);
-      cur.credit += Number(r.credit ?? 0);
-      idx.set(r.account_id, cur);
-    }
-  }
-  let total = 0;
-  for (const a of coa) {
-    if (a.category !== category || a.account_type !== "detail") continue;
-    const text = (a.name_ar ?? "") + " " + (a.name_en ?? "") + " " + (a.code ?? "");
-    if (!pattern.test(text)) continue;
-    const e = idx.get(a.id) ?? { debit: 0, credit: 0 };
-    const isDebit = ["assets", "operating_expenses", "cost_of_revenue", "other_expenses"].includes(category);
-    total += isDebit ? e.debit - e.credit : e.credit - e.debit;
-  }
-  return total;
+function sumByCoaPattern(coa: CoaRow[], tb: TbRow[], category: CoaRow["category"], pattern: RegExp): number {
+  return sumMatchingAccounts(coa, tb, a => a.category === category &&
+    pattern.test((a.name_ar ?? "") + " " + (a.name_en ?? "") + " " + a.code));
 }

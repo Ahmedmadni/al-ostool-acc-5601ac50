@@ -67,28 +67,38 @@ export function naturalBalance(category: CoaRow["category"], debit: number, cred
 }
 
 export async function fetchCoa(): Promise<CoaRow[]> {
-  const { data } = await supabase
-    .from("chart_of_accounts")
-    .select("*")
-    .order("code", { ascending: true });
-  return (data ?? []) as unknown as CoaRow[];
+  const rows: CoaRow[] = [];
+  for (let from = 0; ; from += 500) {
+    const { data, error } = await supabase.from("chart_of_accounts").select("*")
+      .order("code").order("id").range(from, from + 499);
+    if (error) throw error;
+    rows.push(...((data ?? []) as unknown as CoaRow[]));
+    if ((data?.length ?? 0) < 500) return rows;
+  }
 }
 
 export async function fetchTrialBalance(period?: string): Promise<TbRow[]> {
-  let q = supabase.from("trial_balance_entries").select("*");
-  if (period) q = q.eq("period", period);
-  const { data } = await q;
-  return (data ?? []) as unknown as TbRow[];
+  if (!period) return [];
+  const rows: TbRow[] = [];
+  for (let from = 0; ; from += 500) {
+    const { data, error } = await supabase.from("trial_balance_entries").select("*")
+      .eq("period", period).order("id").range(from, from + 499);
+    if (error) throw error;
+    rows.push(...((data ?? []) as unknown as TbRow[]));
+    if ((data?.length ?? 0) < 500) return rows;
+  }
 }
 
 export async function fetchPeriods(): Promise<string[]> {
-  const { data } = await supabase
-    .from("trial_balance_entries")
-    .select("period")
-    .order("period", { ascending: false });
   const set = new Set<string>();
-  (data ?? []).forEach((r: { period: string }) => r.period && set.add(r.period));
-  return Array.from(set);
+  for (let from = 0; ; from += 500) {
+    const { data, error } = await supabase.from("trial_balance_entries")
+      .select("period,id").order("period", { ascending: false }).order("id")
+      .range(from, from + 499);
+    if (error) throw error;
+    (data ?? []).forEach((r: { period: string }) => r.period && set.add(r.period));
+    if ((data?.length ?? 0) < 500) return Array.from(set);
+  }
 }
 
 /** Build a hierarchical tree from COA rows. */
@@ -96,27 +106,63 @@ export function buildCoaTree(coa: CoaRow[]): CoaRow[] {
   return coa;
 }
 
-/** Index trial balance entries by account_id and account_code for lookup. */
-function indexTb(tb: TbRow[]) {
+/** Resolve each TB row exactly once. An explicit ID must agree with its
+ * supplied code; a code-only row must resolve to exactly one detail account.
+ * Historical inactive accounts remain reportable.
+ */
+function indexTb(coa: CoaRow[], tb: TbRow[]) {
   const byId = new Map<string, { debit: number; credit: number }>();
-  const byCode = new Map<string, { debit: number; credit: number }>();
+  const accounts = new Map(coa.map(a => [a.id, a]));
+  const codes = new Map<string, CoaRow[]>();
+  for (const a of coa) codes.set(a.code, [...(codes.get(a.code) ?? []), a]);
+  let unresolved = 0;
   for (const r of tb) {
+    const candidates = r.account_code ? codes.get(r.account_code) ?? [] : [];
+    const a = r.account_id ? accounts.get(r.account_id) : candidates.length === 1 ? candidates[0] : undefined;
     const d = Number(r.debit ?? 0);
     const c = Number(r.credit ?? 0);
-    if (r.account_id) {
-      const cur = byId.get(r.account_id) ?? { debit: 0, credit: 0 };
-      cur.debit += d;
-      cur.credit += c;
-      byId.set(r.account_id, cur);
+    if (!Number.isFinite(d) || !Number.isFinite(c) || d < 0 || c < 0 ||
+        !a || a.account_type !== "detail" || (r.account_code && r.account_code !== a.code)) {
+      if (d !== 0 || c !== 0) unresolved++;
+      continue;
     }
-    if (r.account_code) {
-      const cur = byCode.get(r.account_code) ?? { debit: 0, credit: 0 };
-      cur.debit += d;
-      cur.credit += c;
-      byCode.set(r.account_code, cur);
+    const cur = byId.get(a.id) ?? { debit: 0, credit: 0 };
+    cur.debit += d;
+    cur.credit += c;
+    byId.set(a.id, cur);
+  }
+  return { byId, unresolved };
+}
+
+export function reportReadiness(coa: CoaRow[], tb: TbRow[], period: string): string | null {
+  if (!period || !tb.length) return "لا توجد بيانات ميزان مراجعة للفترة المحددة.";
+  if (!coa.length) return "شجرة الحسابات غير متاحة.";
+  if (tb.some(r => r.period !== period)) return "توجد بيانات من فترات مختلفة.";
+  if (indexTb(coa, tb).unresolved) return "توجد أرصدة غير مربوطة بحسابات تفصيلية صحيحة أو مبالغ غير صالحة.";
+  // Imported SAR trial balances: check integer halalas rather than a one-riyal tolerance.
+  let debit = 0n, credit = 0n;
+  for (const r of tb) {
+    for (const [side, value] of [["debit", r.debit ?? 0], ["credit", r.credit ?? 0]] as const) {
+      const scaled = Number(value) * 100;
+      const rounded = Math.round(scaled);
+      if (!Number.isSafeInteger(rounded) || Math.abs(scaled - rounded) > 0.000001 || rounded < 0)
+        return "المبالغ المستوردة لا تطابق دقة الهللة.";
+      if (side === "debit") debit += BigInt(rounded); else credit += BigInt(rounded);
     }
   }
-  return { byId, byCode };
+  if (debit !== credit) return "ميزان المراجعة غير متوازن.";
+  return null;
+}
+
+export function sumMatchingAccounts(coa: CoaRow[], tb: TbRow[], predicate: (a: CoaRow) => boolean): number {
+  const idx = indexTb(coa, tb);
+  let total = 0;
+  for (const a of coa) {
+    if (a.account_type !== "detail" || !predicate(a)) continue;
+    const e = idx.byId.get(a.id) ?? { debit: 0, credit: 0 };
+    total += naturalBalance(a.category, e.debit, e.credit);
+  }
+  return total;
 }
 
 /** Build statement lines for a set of categories. Aggregates children into headers. */
@@ -125,8 +171,8 @@ export function buildStatement(
   tb: TbRow[],
   categories: CoaRow["category"][]
 ): FsLine[] {
-  const idx = indexTb(tb);
-  const filtered = coa.filter((a) => categories.includes(a.category) && a.is_active !== false);
+  const idx = indexTb(coa, tb);
+  const filtered = coa.filter((a) => categories.includes(a.category));
   const byParent = new Map<string | null, CoaRow[]>();
   for (const a of filtered) {
     const arr = byParent.get(a.parent_id) ?? [];
@@ -139,7 +185,7 @@ export function buildStatement(
     const children = (byParent.get(a.id) ?? []).map(buildNode);
     let amount = 0;
     if (a.account_type === "detail") {
-      const e = idx.byId.get(a.id) ?? idx.byCode.get(a.code) ?? { debit: 0, credit: 0 };
+      const e = idx.byId.get(a.id) ?? { debit: 0, credit: 0 };
       amount = naturalBalance(a.category, e.debit, e.credit);
     } else {
       amount = children.reduce((s, c) => s + c.amount, 0);
@@ -173,20 +219,12 @@ export function flattenLines(lines: FsLine[]): FsLine[] {
 }
 
 export function sumByCategory(coa: CoaRow[], tb: TbRow[], category: CoaRow["category"]): number {
-  const idx = indexTb(tb);
+  const idx = indexTb(coa, tb);
   let total = 0;
   for (const a of coa) {
     if (a.category !== category || a.account_type !== "detail") continue;
-    const e = idx.byId.get(a.id) ?? idx.byCode.get(a.code) ?? { debit: 0, credit: 0 };
+    const e = idx.byId.get(a.id) ?? { debit: 0, credit: 0 };
     total += naturalBalance(a.category, e.debit, e.credit);
-  }
-  // Fallback: if COA empty/unlinked, sum raw TB by best-guess account_type
-  if (total === 0 && coa.length === 0) {
-    for (const r of tb) {
-      if ((r.account_type ?? "").toLowerCase().includes(category)) {
-        total += naturalBalance(category, Number(r.debit ?? 0), Number(r.credit ?? 0));
-      }
-    }
   }
   return total;
 }
@@ -204,6 +242,8 @@ export type Kpi = {
 
 const fmtPct = (v: number) => (isFinite(v) ? `${(v * 100).toFixed(1)}%` : "—");
 const fmtNum = (v: number) => (isFinite(v) ? v.toFixed(2) : "—");
+const ratio = (numerator: number, denominator: number) =>
+  Number.isFinite(numerator) && Number.isFinite(denominator) && denominator > 0 ? numerator / denominator : NaN;
 
 export function computeKpis(coa: CoaRow[], tb: TbRow[]): Kpi[] {
   const assets = sumByCategory(coa, tb, "assets");
@@ -218,12 +258,12 @@ export function computeKpis(coa: CoaRow[], tb: TbRow[]): Kpi[] {
   const operatingIncome = grossProfit - opex;
   const netIncome = operatingIncome + otherInc - otherExp;
 
-  const idx = indexTb(tb);
+  const idx = indexTb(coa, tb);
   const findSum = (predicate: (a: CoaRow) => boolean) => {
     let t = 0;
     for (const a of coa) {
       if (!predicate(a) || a.account_type !== "detail") continue;
-      const e = idx.byId.get(a.id) ?? idx.byCode.get(a.code) ?? { debit: 0, credit: 0 };
+      const e = idx.byId.get(a.id) ?? { debit: 0, credit: 0 };
       t += naturalBalance(a.category, e.debit, e.credit);
     }
     return t;
@@ -233,8 +273,15 @@ export function computeKpis(coa: CoaRow[], tb: TbRow[]): Kpi[] {
   // (chart_of_accounts.is_current) — never from an assumed percentage of the
   // total. If no asset/liability account has been classified yet, the liquidity
   // KPIs below report "insufficient data" instead of a fabricated estimate.
-  const hasAssetClassification = coa.some((a) => a.category === "assets" && a.account_type === "detail" && a.is_current !== null);
-  const hasLiabClassification = coa.some((a) => a.category === "liabilities" && a.account_type === "detail" && a.is_current !== null);
+  const classified = (category: CoaRow["category"]) => {
+    const relevant = coa.filter(a => a.category === category && a.account_type === "detail");
+    return relevant.length > 0 && relevant.every(a => {
+      const e = idx.byId.get(a.id);
+      return (!e || e.debit === e.credit) || typeof a.is_current === "boolean";
+    });
+  };
+  const hasAssetClassification = classified("assets");
+  const hasLiabClassification = classified("liabilities");
   const currentAssets = hasAssetClassification ? findSum((a) => a.category === "assets" && a.is_current === true) : NaN;
   const currentLiab = hasLiabClassification ? findSum((a) => a.category === "liabilities" && a.is_current === true) : NaN;
   const inventory = findSum((a) => a.category === "assets" && /inventory|مخزون/i.test(a.name_ar + (a.name_en ?? "")));
@@ -245,104 +292,104 @@ export function computeKpis(coa: CoaRow[], tb: TbRow[]): Kpi[] {
       key: "current_ratio",
       name: "نسبة التداول",
       category: "liquidity",
-      value: currentAssets / Math.max(currentLiab, 1),
-      display: fmtNum(currentAssets / Math.max(currentLiab, 1)),
+      value: ratio(currentAssets, currentLiab),
+      display: fmtNum(ratio(currentAssets, currentLiab)),
       benchmark: { good: 2, warn: 1, direction: "higher" },
     },
     {
       key: "quick_ratio",
       name: "نسبة السيولة السريعة",
       category: "liquidity",
-      value: (currentAssets - inventory) / Math.max(currentLiab, 1),
-      display: fmtNum((currentAssets - inventory) / Math.max(currentLiab, 1)),
+      value: ratio((currentAssets - inventory), currentLiab),
+      display: fmtNum(ratio((currentAssets - inventory), currentLiab)),
       benchmark: { good: 1, warn: 0.7, direction: "higher" },
     },
     {
       key: "cash_ratio",
       name: "نسبة النقد",
       category: "liquidity",
-      value: cash / Math.max(currentLiab, 1),
-      display: fmtNum(cash / Math.max(currentLiab, 1)),
+      value: ratio(cash, currentLiab),
+      display: fmtNum(ratio(cash, currentLiab)),
       benchmark: { good: 0.5, warn: 0.2, direction: "higher" },
     },
     {
       key: "gross_margin",
       name: "هامش الربح الإجمالي",
       category: "profitability",
-      value: grossProfit / Math.max(revenue, 1),
-      display: fmtPct(grossProfit / Math.max(revenue, 1)),
+      value: ratio(grossProfit, revenue),
+      display: fmtPct(ratio(grossProfit, revenue)),
       benchmark: { good: 0.3, warn: 0.15, direction: "higher" },
     },
     {
       key: "operating_margin",
       name: "هامش التشغيل",
       category: "profitability",
-      value: operatingIncome / Math.max(revenue, 1),
-      display: fmtPct(operatingIncome / Math.max(revenue, 1)),
+      value: ratio(operatingIncome, revenue),
+      display: fmtPct(ratio(operatingIncome, revenue)),
       benchmark: { good: 0.15, warn: 0.05, direction: "higher" },
     },
     {
       key: "net_margin",
       name: "هامش الربح الصافي",
       category: "profitability",
-      value: netIncome / Math.max(revenue, 1),
-      display: fmtPct(netIncome / Math.max(revenue, 1)),
+      value: ratio(netIncome, revenue),
+      display: fmtPct(ratio(netIncome, revenue)),
       benchmark: { good: 0.1, warn: 0.03, direction: "higher" },
     },
     {
       key: "roa",
       name: "العائد على الأصول (ROA)",
       category: "profitability",
-      value: netIncome / Math.max(assets, 1),
-      display: fmtPct(netIncome / Math.max(assets, 1)),
+      value: ratio(netIncome, assets),
+      display: fmtPct(ratio(netIncome, assets)),
       benchmark: { good: 0.08, warn: 0.03, direction: "higher" },
     },
     {
       key: "roe",
       name: "العائد على حقوق الملكية (ROE)",
       category: "profitability",
-      value: netIncome / Math.max(equity, 1),
-      display: fmtPct(netIncome / Math.max(equity, 1)),
+      value: ratio(netIncome, equity),
+      display: fmtPct(ratio(netIncome, equity)),
       benchmark: { good: 0.15, warn: 0.05, direction: "higher" },
     },
     {
       key: "debt_to_equity",
       name: "الدين إلى حقوق الملكية",
       category: "leverage",
-      value: liabilities / Math.max(equity, 1),
-      display: fmtNum(liabilities / Math.max(equity, 1)),
+      value: ratio(liabilities, equity),
+      display: fmtNum(ratio(liabilities, equity)),
       benchmark: { good: 1, warn: 2, direction: "lower" },
     },
     {
       key: "debt_to_assets",
       name: "الدين إلى الأصول",
       category: "leverage",
-      value: liabilities / Math.max(assets, 1),
-      display: fmtPct(liabilities / Math.max(assets, 1)),
+      value: ratio(liabilities, assets),
+      display: fmtPct(ratio(liabilities, assets)),
       benchmark: { good: 0.4, warn: 0.6, direction: "lower" },
     },
     {
       key: "equity_ratio",
       name: "نسبة حقوق الملكية",
       category: "leverage",
-      value: equity / Math.max(assets, 1),
-      display: fmtPct(equity / Math.max(assets, 1)),
+      value: ratio(equity, assets),
+      display: fmtPct(ratio(equity, assets)),
       benchmark: { good: 0.5, warn: 0.3, direction: "higher" },
     },
     {
       key: "asset_turnover",
       name: "معدل دوران الأصول",
       category: "efficiency",
-      value: revenue / Math.max(assets, 1),
-      display: fmtNum(revenue / Math.max(assets, 1)),
+      value: ratio(revenue, assets),
+      display: fmtNum(ratio(revenue, assets)),
       benchmark: { good: 1, warn: 0.5, direction: "higher" },
     },
     {
       key: "equity_multiplier",
       name: "مضاعف حقوق الملكية",
       category: "investment",
-      value: assets / Math.max(equity, 1),
-      display: fmtNum(assets / Math.max(equity, 1)),
+      value: ratio(assets, equity),
+      display: fmtNum(ratio(assets, equity)),
       benchmark: { good: 2, warn: 3.5, direction: "lower" },
     },
     {

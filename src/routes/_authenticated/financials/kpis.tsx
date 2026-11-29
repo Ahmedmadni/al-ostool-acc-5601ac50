@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
-import { computeKpis, fetchCoa, fetchPeriods, fetchTrialBalance, type Kpi } from "@/lib/financials";
+import { computeKpis, fetchCoa, fetchPeriods, reportReadiness, fetchTrialBalance, type Kpi } from "@/lib/financials";
 import { exportToExcel } from "@/lib/export";
 import { Activity, FileSpreadsheet, CheckCircle2, AlertCircle, XCircle } from "lucide-react";
 
@@ -21,16 +21,24 @@ const CATEGORIES: { key: Kpi["category"]; label: string; color: string }[] = [
 ];
 
 function Page() {
-  const { data: periods = [] } = useQuery({ queryKey: ["kpi-periods"], queryFn: fetchPeriods });
+  const periodsQuery = useQuery({ queryKey: ["kpi-periods"], queryFn: fetchPeriods });
+  const periods = periodsQuery.data ?? [];
   const [period, setPeriod] = useState<string>("");
   const activePeriod = period || periods[0] || "";
 
-  const { data: coa = [] } = useQuery({ queryKey: ["kpi-coa"], queryFn: fetchCoa });
-  const { data: tb = [] } = useQuery({
+  const coaQuery = useQuery({ queryKey: ["kpi-coa"], queryFn: fetchCoa });
+  const tbQuery = useQuery({
     queryKey: ["kpi-tb", activePeriod],
     queryFn: () => fetchTrialBalance(activePeriod || undefined),
-    enabled: !!activePeriod || periods.length === 0,
+    enabled: !!activePeriod,
   });
+
+  const coa = coaQuery.data ?? [];
+  const tb = tbQuery.data ?? [];
+  if (periodsQuery.isError || coaQuery.isError || tbQuery.isError) return <Card role="alert" className="p-5 text-destructive">تعذر تحميل البيانات المالية. لا يمكن اعتماد التقرير.</Card>;
+  if (periodsQuery.isLoading || coaQuery.isLoading || tbQuery.isLoading) return <Card role="status" className="p-5">جارٍ تحميل البيانات المالية…</Card>;
+  const issue = reportReadiness(coa, tb, activePeriod);
+  if (issue) return <Card role="alert" className="p-5 text-destructive">{issue}</Card>;
 
   const kpis = computeKpis(coa, tb);
 
