@@ -17,7 +17,7 @@ const reconciliationStatusLabels: Record<string, string> = {
   journal_missing: "القيد غير موجود في الأستاذ",
   journal_unbalanced: "قيد غير متوازن",
   journal_reversed: "القيد معكوس",
-  journal_receipt_mismatch: "تعارض مع قيد الأستاذ",
+  journal_receipt_mismatch: "تعارض مع قيد الأستاذ — يحتاج مراجعة",
   reconciled: "مطابق للأستاذ",
 };
 
@@ -49,6 +49,26 @@ export function PayrollAccountingPanel() {
         </p>
       </Card>
     );
+  }
+
+  if (reconciliation.isError || configuration.isError) {
+    return (
+      <Card role="alert" className="border-destructive/25 bg-destructive/[0.04] p-5">
+        <div className="flex items-center gap-2 font-black text-destructive">
+          <AlertTriangle className="h-5 w-5" />تعذر التحقق من مطابقة الرواتب
+        </div>
+        <p className="mt-2 text-sm text-muted-foreground">
+          تحقق من صلاحيات القراءة والاتصال. لا يمكن اعتبار تعذر تحميل البيانات نتيجة محاسبية سليمة.
+        </p>
+        <button type="button" className="mt-3 text-sm font-bold underline"
+          onClick={() => { void reconciliation.refetch(); void configuration.refetch(); }}>
+          إعادة المحاولة
+        </button>
+      </Card>
+    );
+  }
+  if (reconciliation.isLoading || configuration.isLoading) {
+    return <Card role="status" className="p-5 text-sm text-muted-foreground">جارٍ التحقق من مطابقة الرواتب وإعدادات الحسابات…</Card>;
   }
 
   const rows = reconciliation.data ?? [];

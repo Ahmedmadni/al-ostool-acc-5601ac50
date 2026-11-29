@@ -227,6 +227,46 @@ begin
     if sqlerrm <> 'G37_TEST_ROLLBACK_MARKER' then raise; end if;
   end;
 
+  -- Preserve exact debit/credit totals while corrupting the actual GL receipt.
+  begin
+    update public.onexa_journal_lines set account_code='9999'
+    where journal_id=ledger and line_number=1;
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'journal_receipt_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_WRONG_GL_ACCOUNT';
+    end if;
+    raise exception 'G37_TEST_ROLLBACK_MARKER';
+  exception when others then
+    if sqlerrm <> 'G37_TEST_ROLLBACK_MARKER' then raise; end if;
+  end;
+  begin
+    update public.onexa_journal_lines set dimensions=dimensions-'project'
+    where journal_id=ledger and line_number=1;
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'journal_receipt_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_WRONG_GL_DIMENSION';
+    end if;
+    raise exception 'G37_TEST_ROLLBACK_MARKER';
+  exception when others then
+    if sqlerrm <> 'G37_TEST_ROLLBACK_MARKER' then raise; end if;
+  end;
+  begin
+    update public.onexa_account_role_mappings set is_active=false
+    where tenant_id='tenant-smoke-A' and legal_entity_id=e
+      and account_role='payroll_expense_or_project_cost';
+    if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+        where payroll_run_id=run_id) is distinct from 'journal_receipt_mismatch' then
+      raise exception 'G37_VIEW_ACCEPTED_MISSING_ACCOUNT_MAPPING';
+    end if;
+    raise exception 'G37_TEST_ROLLBACK_MARKER';
+  exception when others then
+    if sqlerrm <> 'G37_TEST_ROLLBACK_MARKER' then raise; end if;
+  end;
+  if (select reconciliation_status from public.onexa_payroll_accounting_reconciliation
+      where payroll_run_id=run_id) is distinct from 'reconciled' then
+    raise exception 'G37_VIEW_NOT_RECONCILED_AFTER_ROLLBACK';
+  end if;
+
   replay:=public.onexa_post_payroll_run(run_id,e,b,'2026-11');
   if replay is distinct from ledger then
     raise exception 'G37_IDENTICAL_REPLAY_NOT_IDEMPOTENT';

@@ -173,6 +173,11 @@ select
       or posted_lines.total_debit is distinct from payroll.employer_cost
       or posted_lines.total_credit is distinct from payroll.employer_cost
       or posted_period.id is null
+      or posted_gl.memo is distinct from 'Payroll ' || payroll.run_no
+      or posting.source_revision is distinct from 1
+      or payroll_mapping.mapping_count <> 4
+      or payroll_mapping.role_count <> 4
+      or posted_lines.ordered_lines is distinct from expected_lines.ordered_lines
       then 'journal_receipt_mismatch'
     else 'reconciled'
   end as reconciliation_status
@@ -191,10 +196,70 @@ left join public.onexa_fiscal_periods posted_period
 left join lateral (
   select count(*)::integer as line_count,
     coalesce(sum(l.debit),0) as total_debit,
-    coalesce(sum(l.credit),0) as total_credit
+    coalesce(sum(l.credit),0) as total_credit,
+    coalesce(jsonb_agg(jsonb_build_object(
+      'account_code', l.account_code, 'debit', l.debit, 'credit', l.credit,
+      'description', l.description, 'dimensions', l.dimensions
+    ) order by l.line_number), '[]'::jsonb) as ordered_lines
   from public.onexa_journal_lines l
   where l.journal_id = posted_gl.id and l.tenant_id = payroll.tenant_id
-) posted_lines on true;
+) posted_lines on true
+-- Reconstruct the same ordered instruction as the posting RPC. A changed
+-- current mapping or employee dimension is a review condition, not proof
+-- that a historical journal was wrong. Hidden mappings also fail closed.
+left join lateral (
+  select count(*) as mapping_count, count(distinct m.account_role) as role_count,
+    max(m.account_code) filter (where m.account_role='payroll_expense_or_project_cost') as expense,
+    max(m.account_code) filter (where m.account_role='employee_payables') as employee_payables,
+    max(m.account_code) filter (where m.account_role='gosi_payable') as gosi_payable,
+    max(m.account_code) filter (where m.account_role='employee_loans_receivable') as employee_loans
+  from public.onexa_account_role_mappings m
+  where m.tenant_id=payroll.tenant_id and m.legal_entity_id=posting.legal_entity_id
+    and m.is_active=true
+    and m.account_role in ('payroll_expense_or_project_cost','employee_payables',
+      'gosi_payable','employee_loans_receivable')
+) payroll_mapping on true
+left join lateral (
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'account_code', expected.account_code, 'debit', expected.debit, 'credit', expected.credit,
+    'description', expected.description, 'dimensions', expected.dimensions
+  ) order by expected.kind, expected.project_id nulls last, expected.department_id nulls last),
+    '[]'::jsonb) as ordered_lines
+  from (
+    select 0 as kind, line.project_id, employee.department_id,
+      payroll_mapping.expense as account_code,
+      sum(public.hr_payroll_employer_cost(
+        line.gross_salary, line.overtime, line.unpaid_leave_deduction,
+        line.sick_leave_deduction, line.absence_deduction, line.late_deduction,
+        line.gosi_employer
+      )) as debit, 0::numeric as credit,
+      'Payroll cost - ' || payroll.run_no as description,
+      jsonb_strip_nulls(jsonb_build_object(
+        'legalEntity', posting.legal_entity_id, 'branch', posting.branch_id,
+        'project', line.project_id, 'department', employee.department_id
+      )) as dimensions
+    from public.hr_payroll_lines line
+    join public.hr_employees employee
+      on employee.id=line.employee_id and employee.tenant_id=payroll.tenant_id
+    where line.run_id=payroll.payroll_run_id and line.tenant_id=payroll.tenant_id
+    group by line.project_id, employee.department_id
+    having sum(public.hr_payroll_employer_cost(
+      line.gross_salary, line.overtime, line.unpaid_leave_deduction,
+      line.sick_leave_deduction, line.absence_deduction, line.late_deduction,
+      line.gosi_employer
+    )) <> 0
+    union all
+    select liability.kind, null::uuid, null::uuid, liability.account_code,
+      0::numeric, liability.amount, liability.description || payroll.run_no,
+      jsonb_build_object('legalEntity', posting.legal_entity_id, 'branch', posting.branch_id)
+    from (values
+      (1, payroll_mapping.employee_payables, payroll.net_pay, 'Employee payables - '),
+      (2, payroll_mapping.gosi_payable, payroll.gosi_payable, 'GOSI payable - '),
+      (3, payroll_mapping.employee_loans, payroll.loan_recovery, 'Employee loan recovery - ')
+    ) liability(kind,account_code,amount,description)
+    where liability.amount > 0
+  ) expected
+) expected_lines on true;
 
 create or replace view public.onexa_payroll_posting_configuration_gaps
 with (security_invoker = true)
