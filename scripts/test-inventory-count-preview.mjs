@@ -14,3 +14,9 @@ assert.equal(validateCountPreview({...result,counted_quantity:"7",quantity_diffe
 assert.equal(countQuantityValid("0"),true);assert.equal(countQuantityValid("0.0000001"),false);assert.equal(countQuantityValid("-1"),false);
 assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_COUNT_PREVIEW=""'));
 console.log("Inventory count preview exact scope, variance, valuation and non-authorization verified");
+
+const {validateCountReview}=await import("data:text/javascript;base64,"+Buffer.from(out).toString("base64"));
+const row={...scope,id:"review",tenant_id:"tenant",reference:"R1",evidence:result,status:"submitted",submitted_by:"maker",submitted_at:at,reviewed_by:null,reviewed_at:null,review_note:null};
+assert.equal(validateCountReview(row,scope,"tenant"),row);
+for(const bad of [{...row,tenant_id:"foreign"},{...row,evidence:{...result,adjustment_authorized:true}},{...row,status:"reviewed",reviewed_by:"maker",reviewed_at:at,review_note:"same person"}])assert.throws(()=>validateCountReview(bad,scope,"tenant"));
+assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_COUNT_REVIEW=""'));

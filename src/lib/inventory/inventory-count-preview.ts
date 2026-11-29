@@ -38,3 +38,22 @@ export function validateCountPreview(raw:unknown,snapshot:CountSnapshot,count:st
  return r as unknown as CountPreview;
 }
 export function countQuantityValid(value:string){try{units(value,6);return true;}catch{return false;}}
+
+export type CountReview = CountScope & {id:string;tenant_id:string;reference:string;evidence:CountPreview;status:"submitted"|"reviewed"|"rejected";submitted_by:string;submitted_at:string;reviewed_by:string|null;reviewed_at:string|null;review_note:string|null};
+export function validateCountReview(raw:unknown,scope:CountScope,tenant:string):CountReview{
+ const r=object(raw);
+ for(const key of ["legal_entity_id","branch_id","warehouse_id","item_id","currency"] as const)if(r[key]!==scope[key])return invalid();
+ if(r.tenant_id!==tenant||typeof r.id!=="string"||!r.id||typeof r.submitted_by!=="string"||!r.submitted_by
+ ||typeof r.reference!=="string"||!r.reference.trim()||!sameTime(r.submitted_at,r.submitted_at))return invalid();
+ if(r.status==="submitted"){
+  if(r.reviewed_by!==null||r.reviewed_at!==null||r.review_note!==null)return invalid();
+ }else if(r.status==="reviewed"||r.status==="rejected"){
+  if(typeof r.reviewed_by!=="string"||!r.reviewed_by||r.reviewed_by===r.submitted_by||!sameTime(r.reviewed_at,r.reviewed_at)
+  ||Date.parse(r.reviewed_at as string)<Date.parse(r.submitted_at as string)||typeof r.review_note!=="string"||!r.review_note.trim())return invalid();
+ }else return invalid();
+ const e=common(r.evidence,scope);
+ if(typeof e.counted_quantity!=="string"||typeof e.counted_at!=="string"||typeof e.recorded_quantity!=="string"||typeof e.recorded_value!=="string"||typeof e.balance_updated_at!=="string")return invalid();
+ if(!sameTime(e.counted_at,e.counted_at)||Date.parse(e.counted_at)>Date.parse(r.submitted_at as string)||Date.parse(e.balance_updated_at)>Date.parse(e.counted_at))return invalid();
+ validateCountPreview(e,{...scope,source:"MANUAL_COUNT_SNAPSHOT",recorded_quantity:e.recorded_quantity,recorded_value:e.recorded_value,balance_updated_at:e.balance_updated_at,snapshot_at:e.counted_at,opening_balance_certified:false,physical_count_certified:false,adjustment_authorized:false},e.counted_quantity,e.counted_at,r.reference);
+ return r as unknown as CountReview;
+}

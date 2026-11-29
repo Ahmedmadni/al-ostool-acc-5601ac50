@@ -146,3 +146,7 @@ export const ONEXA_B4_CONTROL_COMPARISON_ENABLED = ONEXA_B4_TRIAL_BALANCE_ENABLE
 // Independent manual count preview, default off until real Staging acceptance.
 export const ONEXA_INVENTORY_COUNT_PREVIEW_ENABLED = ONEXA_INVENTORY_POSTING_ENABLED &&
   import.meta.env.VITE_ENABLE_ONEXA_INVENTORY_COUNT_PREVIEW === "true";
+
+// Review evidence only: never enables adjustment posting.
+export const ONEXA_INVENTORY_COUNT_REVIEW_ENABLED = ONEXA_INVENTORY_COUNT_PREVIEW_ENABLED &&
+  import.meta.env.VITE_ENABLE_ONEXA_INVENTORY_COUNT_REVIEW === "true";
