@@ -48,6 +48,14 @@ for (const marker of [
   "SMOKE_G64_DIRECT_POST_WITHOUT_PERMISSION",
   "SMOKE_G64_DENIED_DIRECT_POST_CHANGED_STATE",
 ]) assert.ok(smoke.includes(marker), "Gate64 trigger negative regression missing: "+marker);
+assert.ok(sql.includes("ONEXA_APPROVAL_POST_DECISION_CONFLICT"));
+assert.ok(sql.includes("ONEXA_APPROVAL_POST_COMPLETION_CONFLICT"));
+assert.ok(!sql.includes("on conflict do nothing"), "Posting decision must not silently ignore conflicting audit evidence");
+for (const marker of [
+  "SMOKE_G64_CAN_POST_WITH_CONFLICTING_DECISION",
+  "SMOKE_G64_CONFLICTING_POST_DECISION_ACCEPTED",
+  "SMOKE_G64_CONFLICTING_DECISION_CHANGED_STATE",
+]) assert.ok(smoke.includes(marker), "Gate64 conflicting decision regression missing: "+marker);
 assert.ok(sql.includes("before update on public.onexa_business_documents"));
 assert.ok(sql.includes("after update on public.onexa_business_documents"));
 assert.ok(sql.includes("with (security_invoker = true)"));

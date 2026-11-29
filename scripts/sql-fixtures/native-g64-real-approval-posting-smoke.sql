@@ -246,6 +246,49 @@ begin
 end;
 $gate64_receipt_guard$;
 
+-- A stale/conflicting posting decision must never be silently accepted
+-- by ON CONFLICT DO NOTHING or a different actor's unique key.
+do $gate64_decision_guard$
+declare
+  d constant uuid := 'a0000000-0000-4000-8000-000000000021';
+  i constant uuid := 'a0000000-0000-4000-8000-000000000033';
+  s constant uuid := 'a0000000-0000-4000-8000-000000000032';
+  actor constant uuid := 'a0000000-0000-4000-8000-000000000015';
+  previous_actor uuid;
+begin
+  perform set_config('test.tenant_id','tenant-smoke-A',true);
+  perform set_config('test.user_id',actor::text,true);
+  foreach previous_actor in array array[actor,'a0000000-0000-4000-8000-000000000012'::uuid] loop
+    begin
+      insert into public.onexa_approval_decisions
+        (tenant_id,instance_id,document_id,step_id,step_order,step_snapshot,actor_user_id,decision,reason)
+      values ('tenant-smoke-A',i,d,s,1,'{}'::jsonb,previous_actor,'posted','journal:stale');
+      if public.onexa_can_post_business_document(d) is not false then
+        raise exception 'SMOKE_G64_CAN_POST_WITH_CONFLICTING_DECISION';
+      end if;
+      begin
+        perform public.onexa_post_project_cost(d,to_char(current_date,'YYYY-MM'));
+        raise exception 'SMOKE_G64_CONFLICTING_POST_DECISION_ACCEPTED';
+      exception when others then
+        if sqlerrm <> 'ONEXA_APPROVAL_POST_DECISION_CONFLICT' then raise; end if;
+      end;
+      if (select count(*) from public.onexa_approval_decisions where instance_id=i
+          and decision='posted' and actor_user_id=previous_actor and reason='journal:stale')<>1
+        or exists (select 1 from public.onexa_journal_headers where source_document_id=d::text)
+        or exists (select 1 from public.onexa_project_cost_postings where document_id=d)
+        or not exists (select 1 from public.onexa_approval_instances where id=i and status='awaiting_post')
+        or not exists (select 1 from public.onexa_business_documents where id=d
+          and status='approved' and posted_journal_id is null) then
+        raise exception 'SMOKE_G64_CONFLICTING_DECISION_CHANGED_STATE';
+      end if;
+      raise exception 'SMOKE_G64_DECISION_TEST_ROLLBACK';
+    exception when others then
+      if sqlerrm <> 'SMOKE_G64_DECISION_TEST_ROLLBACK' then raise; end if;
+    end;
+  end loop;
+end;
+$gate64_decision_guard$;
+
 set local role authenticated;
 do $real_gate42_post$
 declare
