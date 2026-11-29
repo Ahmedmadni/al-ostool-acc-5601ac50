@@ -76,3 +76,31 @@ export function validateShortageDraft(raw:unknown,review:CountReview,input:Short
  units(credit.debit,4)!==0n||units(credit.credit,4)!==amount)return invalid();
  return r as unknown as ShortageDraft;
 }
+
+export type ExcessValuation={review_id:string;tenant_id:string;unit_cost:string;quantity:string;total_value:string;valuation_reference:string;valuation_basis:string;submitted_by:string;submitted_at:string;status:"submitted"|"reviewed"|"rejected";reviewed_by:string|null;reviewed_at:string|null;review_note:string|null};
+export function validateExcessValuation(raw:unknown,review:CountReview):ExcessValuation{
+ const r=object(raw);
+ if(review.status!=="reviewed"||review.evidence.difference_kind!=="excess"||r.review_id!==review.id||r.tenant_id!==review.tenant_id)return invalid();
+ const qty=units(r.quantity,6),cost=units(r.unit_cost,6),total=units(r.total_value,4);
+ if(qty<=0n||cost<=0n||total<=0n||qty!==units(review.evidence.quantity_difference,6)||total!==(qty*cost+50000000n)/100000000n)return invalid();
+ if(typeof r.valuation_reference!=="string"||!r.valuation_reference.trim()||typeof r.valuation_basis!=="string"||!r.valuation_basis.trim()||typeof r.submitted_by!=="string"||!r.submitted_by||!sameTime(r.submitted_at,r.submitted_at))return invalid();
+ if(r.status==="submitted"){if(r.reviewed_by!==null||r.reviewed_at!==null||r.review_note!==null)return invalid();}
+ else if(r.status==="reviewed"||r.status==="rejected"){if(typeof r.reviewed_by!=="string"||!r.reviewed_by||r.reviewed_by===r.submitted_by||!sameTime(r.reviewed_at,r.reviewed_at)||Date.parse(r.reviewed_at as string)<Date.parse(r.submitted_at as string)||typeof r.review_note!=="string"||!r.review_note.trim())return invalid();}
+ else return invalid();
+ return r as unknown as ExcessValuation;
+}
+export type ExcessDraft=CountScope & {source:"INVENTORY_EXCESS_JOURNAL_PREVIEW";review_id:string;reference:string;period_code:string;accounting_date:string;reason:string;quantity:string;amount:string;valuation_reference:string;valuation_reviewed_by:string;offset_category:string;lines:ShortageDraft["lines"];mapping_requires_finance_confirmation:true;opening_balance_certified:false;physical_count_certified:false;adjustment_authorized:false;posted:false};
+export function validateExcessDraft(raw:unknown,review:CountReview,valuation:ExcessValuation,input:{period:string;date:string;offset:string;reason:string}):ExcessDraft{
+ const r=object(raw);
+ validateExcessValuation(valuation,review);
+ for(const k of ["legal_entity_id","branch_id","warehouse_id","item_id","currency"] as const)if(r[k]!==review[k])return invalid();
+ if(valuation.status!=="reviewed"||r.source!=="INVENTORY_EXCESS_JOURNAL_PREVIEW"||r.review_id!==review.id||r.reference!==review.reference||r.valuation_reference!==valuation.valuation_reference||r.valuation_reviewed_by!==valuation.reviewed_by||
+ r.period_code!==input.period||r.accounting_date!==input.date||r.reason!==input.reason.trim()||
+ r.mapping_requires_finance_confirmation!==true||r.opening_balance_certified!==false||r.physical_count_certified!==false||r.adjustment_authorized!==false||r.posted!==false||
+ !["liabilities","other_income","operating_expenses","other_expenses","cost_of_revenue"].includes(String(r.offset_category))||!Array.isArray(r.lines)||r.lines.length!==2)return invalid();
+ const amount=units(r.amount,4);
+ if(amount!==units(valuation.total_value,4)||units(r.quantity,6)!==units(valuation.quantity,6))return invalid();
+ const d=object(r.lines[0]),c=object(r.lines[1]);
+ if(typeof d.account_code!=="string"||!d.account_code.trim()||c.account_code!==input.offset.trim()||d.account_code===c.account_code||units(d.debit,4)!==amount||units(d.credit,4)!==0n||units(c.debit,4)!==0n||units(c.credit,4)!==amount)return invalid();
+ return r as unknown as ExcessDraft;
+}

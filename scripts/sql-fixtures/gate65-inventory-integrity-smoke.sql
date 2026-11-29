@@ -119,6 +119,17 @@ begin
  date_trunc('month',now() at time zone 'UTC')::date,
  (date_trunc('month',now() at time zone 'UTC')+interval '1 month - 1 day')::date,'open')
  on conflict(tenant_id,legal_entity_id,period_code) do nothing;
+ preview:=public.onexa_get_excess_valuation(excess_review_id);
+ if jsonb_typeof(preview->'total_value') is distinct from 'string' or (preview->>'total_value')::numeric<>24.6914 then
+ raise exception 'G65_EXCESS_EXACT_READ_FAILED'; end if;
+ preview:=public.onexa_preview_inventory_excess_adjustment(excess_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-GRNI','synthetic review-only offset');
+ if preview->>'source' is distinct from 'INVENTORY_EXCESS_JOURNAL_PREVIEW' or preview->>'posted' is distinct from 'false'
+ or preview->>'adjustment_authorized' is distinct from 'false' or (preview->>'amount')::numeric<>24.6914
+ or preview->'lines'->0->>'account_code' is distinct from 'G65-STOCK' or preview->'lines'->1->>'account_code' is distinct from 'G65-GRNI' then raise exception 'G65_EXCESS_DRAFT_INVALID'; end if;
+ begin
+ perform public.onexa_preview_inventory_excess_adjustment(excess_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-STOCK','wrong account');
+ raise exception 'G65_EXCESS_WRONG_OFFSET_ACCEPTED';
+ exception when others then if sqlerrm<>'ONEXA_COUNT_ADJUSTMENT_ACCOUNT_INVALID' then raise; end if; end;
  preview:=public.onexa_preview_inventory_shortage_adjustment(count_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-COST','synthetic shortage');
  if preview->>'source' is distinct from 'INVENTORY_SHORTAGE_JOURNAL_PREVIEW'
  or preview->>'adjustment_authorized' is distinct from 'false'

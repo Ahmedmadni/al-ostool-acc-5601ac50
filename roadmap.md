@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 33 continuation: default-off excess valuation UI, exact decimal evidence read, separate reviewer and explicit proposed credit classification, open period and stale-stock validation, balanced unposted excess journal preview and Excel export. No inferred revenue, settlement authorization or ledger mutation. No automatic correction of rejected valuations. CI and independent Staging pending.
+
 - [ ] November 29 Phase 33: independent excess valuation evidence, explicit positive unit cost, quantity from reviewed count, exact four-decimal value, reference and basis, separate finance reviewer and stale stock rejection. No inferred income account, stock mutation or GL posting. One valuation record per count; rejected evidence requires a new count reference until revision workflow is implemented. Actual B4/G65 synthetic regression and restored Staging pending.
 
 - [x] November 29 Phase 32 (#131, CI 5/5): gated shortage journal UI, independently reviewed shortage only, server finance-create capability, open period and explicit active expense-account lookup, exact scoped journal validation and Excel preview export. No saved adjustment, posting, or excess valuation. CI and actual Staging pending.

@@ -154,3 +154,7 @@ export const ONEXA_INVENTORY_COUNT_REVIEW_ENABLED = ONEXA_INVENTORY_COUNT_PREVIE
 // Shortage journal proposal only; never enables posting.
 export const ONEXA_INVENTORY_SHORTAGE_PREVIEW_ENABLED = ONEXA_INVENTORY_COUNT_REVIEW_ENABLED &&
   import.meta.env.VITE_ENABLE_ONEXA_INVENTORY_SHORTAGE_PREVIEW === "true";
+
+// Independently reviewed excess valuation and unposted journal preview.
+export const ONEXA_INVENTORY_EXCESS_VALUATION_ENABLED = ONEXA_INVENTORY_COUNT_REVIEW_ENABLED &&
+  import.meta.env.VITE_ENABLE_ONEXA_INVENTORY_EXCESS_VALUATION === "true";

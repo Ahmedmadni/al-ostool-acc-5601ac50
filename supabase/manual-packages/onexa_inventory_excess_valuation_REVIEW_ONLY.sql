@@ -113,4 +113,69 @@ revoke all on function public.onexa_submit_excess_valuation(uuid,text,text,text)
 grant execute on function public.onexa_submit_excess_valuation(uuid,text,text,text) to authenticated;
 revoke all on function public.onexa_decide_excess_valuation(uuid,text,text) from public,anon,authenticated;
 grant execute on function public.onexa_decide_excess_valuation(uuid,text,text) to authenticated;
+-- Exact decimal response under existing RLS. No numeric JSON conversion.
+create or replace function public.onexa_get_excess_valuation(_review_id uuid)
+returns jsonb language sql stable security invoker set search_path=pg_catalog,public as $get$
+ select to_jsonb(v)||jsonb_build_object('unit_cost',v.unit_cost::text,'quantity',v.quantity::text,'total_value',v.total_value::text)
+ from public.onexa_inventory_excess_valuations v
+ where v.review_id=_review_id and v.tenant_id=onexa_private.claim_tenant_id();
+$get$;
+revoke all on function public.onexa_get_excess_valuation(uuid) from public,anon,authenticated;
+grant execute on function public.onexa_get_excess_valuation(uuid) to authenticated;
+
+-- No classification by default: the proposed credit is selected explicitly.
+-- This is not authority to treat unrecorded receipts as income.
+create or replace function public.onexa_preview_inventory_excess_adjustment(
+ _review_id uuid,_period_code text,_accounting_date date,_offset_account_code text,_reason text
+) returns jsonb language plpgsql stable security invoker set search_path=pg_catalog,public as $draft$
+declare _tenant text:=onexa_private.claim_tenant_id(); _actor uuid:=auth.uid();
+ _r public.onexa_inventory_count_reviews%rowtype; _v public.onexa_inventory_excess_valuations%rowtype;
+ _fresh jsonb; _stock text; _offset text:=btrim(_offset_account_code); _category text;
+begin
+ if _actor is null or nullif(_tenant,'') is null or onexa_private.is_active_member(_actor) is not true
+ or onexa_private.has_module_action(_actor,'finance','create') is not true
+ or onexa_private.has_module_action(_actor,'finance','read') is not true
+ or onexa_private.has_module_action(_actor,'inventory','read') is not true
+ or onexa_private.has_module_action(_actor,'sales','read') is not true
+ or onexa_private.has_module_action(_actor,'procurement','read') is not true then
+  raise exception 'ONEXA_COUNT_ADJUSTMENT_PREVIEW_FORBIDDEN'; end if;
+ if _period_code is null or _period_code !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' or _accounting_date is null
+ or nullif(_offset,'') is null or _offset is null or nullif(btrim(_reason),'') is null or length(_reason)>1000 then
+  raise exception 'ONEXA_COUNT_ADJUSTMENT_INPUT_INVALID'; end if;
+ select * into _r from public.onexa_inventory_count_reviews where id=_review_id and tenant_id=_tenant;
+ if not found or _r.status is distinct from 'reviewed' or _r.evidence->>'difference_kind' is distinct from 'excess' then
+  raise exception 'ONEXA_EXCESS_REVIEW_REQUIRED'; end if;
+ select * into _v from public.onexa_inventory_excess_valuations where review_id=_r.id and tenant_id=_tenant;
+ if not found or _v.status is distinct from 'reviewed' or _v.reviewed_by is null or _v.reviewed_by=_v.submitted_by
+ or _v.quantity is distinct from (_r.evidence->>'quantity_difference')::numeric
+ or _v.total_value is distinct from round(_v.unit_cost*_v.quantity,4) then
+  raise exception 'ONEXA_EXCESS_VALUATION_REVIEW_REQUIRED'; end if;
+ if _accounting_date<((_r.evidence->>'counted_at')::timestamptz at time zone 'UTC')::date
+ or not exists(select 1 from public.onexa_fiscal_periods p where p.tenant_id=_tenant and p.legal_entity_id=_r.legal_entity_id
+ and p.period_code=_period_code and p.status='open' and _accounting_date between p.starts_on and p.ends_on) then
+  raise exception 'ONEXA_COUNT_ADJUSTMENT_PERIOD_INVALID'; end if;
+ _fresh:=public.onexa_preview_inventory_count(_r.legal_entity_id,_r.branch_id,_r.warehouse_id,_r.item_id,_r.currency,
+ _r.evidence->>'counted_quantity',(_r.evidence->>'counted_at')::timestamptz,_r.reference,
+ _r.evidence->>'recorded_quantity',_r.evidence->>'recorded_value',(_r.evidence->>'balance_updated_at')::timestamptz);
+ if _fresh is distinct from _r.evidence then raise exception 'ONEXA_COUNT_REVIEW_EVIDENCE_CHANGED'; end if;
+ select min(m.account_code) into _stock from public.onexa_account_role_mappings m
+ join public.chart_of_accounts a on a.tenant_id=m.tenant_id and a.code=m.account_code
+ where m.tenant_id=_tenant and m.legal_entity_id=_r.legal_entity_id and m.account_role='inventory'
+ and m.is_active and a.is_active and a.account_type::text='detail' and a.category::text='assets' having count(*)=1;
+ select min(a.category::text) into _category from public.chart_of_accounts a
+ where a.tenant_id=_tenant and a.code=_offset and a.is_active and a.account_type::text='detail'
+ and a.category::text in ('liabilities','other_income','operating_expenses','other_expenses','cost_of_revenue') having count(*)=1;
+ if _stock is null or _stock=_offset or _category is null then raise exception 'ONEXA_COUNT_ADJUSTMENT_ACCOUNT_INVALID'; end if;
+ return jsonb_build_object('source','INVENTORY_EXCESS_JOURNAL_PREVIEW','review_id',_r.id,'reference',_r.reference,
+ 'legal_entity_id',_r.legal_entity_id,'branch_id',_r.branch_id,'warehouse_id',_r.warehouse_id,'item_id',_r.item_id,
+ 'currency',_r.currency,'period_code',_period_code,'accounting_date',_accounting_date,'reason',btrim(_reason),
+ 'quantity',_v.quantity::text,'amount',_v.total_value::text,'valuation_reference',_v.valuation_reference,
+ 'valuation_reviewed_by',_v.reviewed_by,'offset_category',_category,
+ 'lines',jsonb_build_array(jsonb_build_object('account_code',_stock,'debit',_v.total_value::text,'credit','0.0000'),
+ jsonb_build_object('account_code',_offset,'debit','0.0000','credit',_v.total_value::text)),
+ 'mapping_requires_finance_confirmation',true,'opening_balance_certified',false,'physical_count_certified',false,'adjustment_authorized',false,'posted',false);
+end;
+$draft$;
+revoke all on function public.onexa_preview_inventory_excess_adjustment(uuid,text,date,text,text) from public,anon,authenticated;
+grant execute on function public.onexa_preview_inventory_excess_adjustment(uuid,text,date,text,text) to authenticated;
 commit;
