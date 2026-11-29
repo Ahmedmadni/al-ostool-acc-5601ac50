@@ -57,3 +57,22 @@ export function validateCountReview(raw:unknown,scope:CountScope,tenant:string):
  validateCountPreview(e,{...scope,source:"MANUAL_COUNT_SNAPSHOT",recorded_quantity:e.recorded_quantity,recorded_value:e.recorded_value,balance_updated_at:e.balance_updated_at,snapshot_at:e.counted_at,opening_balance_certified:false,physical_count_certified:false,adjustment_authorized:false},e.counted_quantity,e.counted_at,r.reference);
  return r as unknown as CountReview;
 }
+
+export type ShortageDraftInput={period:string;date:string;expense:string;reason:string};
+export type ShortageDraft=CountScope & {source:"INVENTORY_SHORTAGE_JOURNAL_PREVIEW";review_id:string;reference:string;period_code:string;accounting_date:string;reason:string;shortage_quantity:string;estimated_amount:string;lines:[{account_code:string;debit:string;credit:string},{account_code:string;debit:string;credit:string}];reviewed_by:string;mapping_requires_finance_confirmation:true;opening_balance_certified:false;physical_count_certified:false;adjustment_authorized:false;posted:false};
+export function validateShortageDraft(raw:unknown,review:CountReview,input:ShortageDraftInput):ShortageDraft{
+ const r=object(raw);
+ for(const k of ["legal_entity_id","branch_id","warehouse_id","item_id","currency"] as const)if(r[k]!==review[k])return invalid();
+ if(review.status!=="reviewed"||review.evidence.difference_kind!=="shortage"||!review.reviewed_by||
+ r.source!=="INVENTORY_SHORTAGE_JOURNAL_PREVIEW"||r.review_id!==review.id||r.reference!==review.reference||
+ r.reviewed_by!==review.reviewed_by||r.period_code!==input.period||r.accounting_date!==input.date||r.reason!==input.reason.trim()||
+ r.mapping_requires_finance_confirmation!==true||r.opening_balance_certified!==false||r.physical_count_certified!==false||
+ r.adjustment_authorized!==false||r.posted!==false||!Array.isArray(r.lines)||r.lines.length!==2)return invalid();
+ const amount=units(r.estimated_amount,4),quantity=units(r.shortage_quantity,6);
+ if(amount<=0n||quantity<=0n||amount!==units(review.evidence.estimated_shortage_value,4)||quantity!==-units(review.evidence.quantity_difference,6,true))return invalid();
+ const debit=object(r.lines[0]),credit=object(r.lines[1]);
+ if(debit.account_code!==input.expense.trim()||typeof credit.account_code!=="string"||!credit.account_code.trim()||
+ credit.account_code===debit.account_code||units(debit.debit,4)!==amount||units(debit.credit,4)!==0n||
+ units(credit.debit,4)!==0n||units(credit.credit,4)!==amount)return invalid();
+ return r as unknown as ShortageDraft;
+}

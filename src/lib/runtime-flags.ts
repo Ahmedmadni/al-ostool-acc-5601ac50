@@ -150,3 +150,7 @@ export const ONEXA_INVENTORY_COUNT_PREVIEW_ENABLED = ONEXA_INVENTORY_POSTING_ENA
 // Review evidence only: never enables adjustment posting.
 export const ONEXA_INVENTORY_COUNT_REVIEW_ENABLED = ONEXA_INVENTORY_COUNT_PREVIEW_ENABLED &&
   import.meta.env.VITE_ENABLE_ONEXA_INVENTORY_COUNT_REVIEW === "true";
+
+// Shortage journal proposal only; never enables posting.
+export const ONEXA_INVENTORY_SHORTAGE_PREVIEW_ENABLED = ONEXA_INVENTORY_COUNT_REVIEW_ENABLED &&
+  import.meta.env.VITE_ENABLE_ONEXA_INVENTORY_SHORTAGE_PREVIEW === "true";

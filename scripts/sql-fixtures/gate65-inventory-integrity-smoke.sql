@@ -63,7 +63,7 @@ begin
  exception when others then if sqlerrm<>'ONEXA_INVENTORY_COUNT_STALE_SNAPSHOT' then raise; end if; end;
  if not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60) then
    raise exception 'G65_COUNT_PREVIEW_MUTATED_BALANCE'; end if;
- if public.onexa_inventory_count_review_permissions() is distinct from '{"read":true,"submit":true,"decide":true}'::jsonb then
+ if public.onexa_inventory_count_review_permissions() is distinct from '{"read":true,"submit":true,"decide":true,"draft":true}'::jsonb then
   raise exception 'G65_REVIEW_PERMISSION_HINT_INVALID'; end if;
  count_review_id:=public.onexa_submit_inventory_count_review(e,b,wh,item,'SAR','5',now(),'review-1','6','60',observed_at);
  stale_review_id:=public.onexa_submit_inventory_count_review(e,b,wh,item,'SAR','7',now(),'review-2','6','60',observed_at);

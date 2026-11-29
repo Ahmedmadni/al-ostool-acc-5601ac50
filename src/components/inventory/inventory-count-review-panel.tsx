@@ -2,11 +2,13 @@ import {useState} from "react";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {supabase} from "@/integrations/supabase/client";
 import {Button} from "@/components/ui/button";
+import {ONEXA_INVENTORY_SHORTAGE_PREVIEW_ENABLED} from "@/lib/runtime-flags";
+import {InventoryShortagePreviewPanel} from "@/components/inventory/inventory-shortage-preview-panel";
 import {Input} from "@/components/ui/input";
 import {exportToExcel} from "@/lib/export";
 import {validateCountReview,type CountScope,type CountPreview,type CountReview} from "@/lib/inventory/inventory-count-preview";
 const db=supabase as any;
-type Permissions={read:boolean;submit:boolean;decide:boolean};
+type Permissions={read:boolean;submit:boolean;decide:boolean;draft?:boolean};
 const labels={submitted:"بانتظار المراجعة",reviewed:"تمت المراجعة",rejected:"مرفوض"};
 export function InventoryCountReviewPanel({scope,principal,tenant,userId,preview}:{scope:CountScope;principal:string;tenant:string;userId:string;preview:CountPreview|null}){
  const cache=useQueryClient();
@@ -29,6 +31,7 @@ export function InventoryCountReviewPanel({scope,principal,tenant,userId,preview
   return data.map(r=>validateCountReview(r,scope,tenant));
  }});
  const [selected,setSelected]=useState("");
+ const [draftId,setDraftId]=useState("");
  const [note,setNote]=useState("");
  const [decision,setDecision]=useState<"reviewed"|"rejected">("reviewed");
  const [sent,setSent]=useState("");
@@ -51,6 +54,7 @@ export function InventoryCountReviewPanel({scope,principal,tenant,userId,preview
  const visible=list.slice(0,100);
  const active=visible.find(r=>r.id===selected&&r.status==="submitted"&&r.submitted_by!==userId);
  const busy=submit.isPending||decide.isPending;
+ const draftReview=visible.find(r=>r.id===draftId&&r.status==="reviewed"&&r.evidence.difference_kind==="shortage");
  return <section className="border-t pt-4 space-y-3">
   <h3 className="font-bold">محاضر الجرد — مراجعة مستقلة</h3>
   <p className="text-xs text-muted-foreground">المراجعة تحفظ الدليل والقرار فقط؛ لا تعني اعتماد قيمة الزيادة أو السماح بالتسوية أو الترحيل.</p>
@@ -65,7 +69,7 @@ export function InventoryCountReviewPanel({scope,principal,tenant,userId,preview
    {sent&&sent===previewKey&&<p role="status">تم حفظ المحضر وإرساله للمراجعة.</p>}
    {submit.isError&&<p role="alert" className="text-destructive">تعذر إرسال المحضر. تحقق من الصلاحية أو المرجع المكرر أو تغير الرصيد. حدّث القائمة قبل إعادة المحاولة.</p>}
    <div className="flex gap-2 flex-wrap">
-    <Button variant="outline" disabled={rows.isFetching||busy} onClick={()=>{setSelected("");setNote("");void rows.refetch();}}>تحديث المحاضر</Button>
+    <Button variant="outline" disabled={rows.isFetching||busy} onClick={()=>{setSelected("");setDraftId("");setNote("");void rows.refetch();}}>تحديث المحاضر</Button>
     <Button variant="outline" disabled={!listReady||!visible.length} onClick={()=>exportToExcel(visible.map(r=>({الكيان:r.legal_entity_id,الفرع:r.branch_id,المستودع:r.warehouse_id,الصنف:r.item_id,العملة:r.currency,المرجع:r.reference,وقت_العد:r.evidence.counted_at,الكمية_الدفترية:r.evidence.recorded_quantity,الكمية_المعدودة:r.evidence.counted_quantity,الفرق:r.evidence.quantity_difference,قيمة_العجز:r.evidence.estimated_shortage_value??"غير متاحة",الحالة:labels[r.status],المعد:r.submitted_by,وقت_الإرسال:r.submitted_at,المراجع:r.reviewed_by,وقت_المراجعة:r.reviewed_at,الملاحظة:r.review_note,الترحيل:"غير مصرح"})),"inventory-count-reviews")}>تصدير المحاضر المعروضة</Button>
    </div>
    {rows.isFetching&&<p role="status">جارٍ تحميل المحاضر…</p>}
@@ -80,7 +84,9 @@ export function InventoryCountReviewPanel({scope,principal,tenant,userId,preview
     <p className="break-all text-xs text-muted-foreground">المعد: {r.submitted_by} — {new Date(r.submitted_at).toLocaleString("ar-SA")}</p>
     {r.reviewed_by&&<p className="break-all text-xs">المراجع: {r.reviewed_by} — {new Date(r.reviewed_at!).toLocaleString("ar-SA")} — {r.review_note}</p>}
     {perms.data?.decide&&r.status==="submitted"&&r.submitted_by!==userId&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>{setSelected(r.id);setNote("");setDecision("reviewed");decide.reset();}}>مراجعة المحضر</Button>}
+    {ONEXA_INVENTORY_SHORTAGE_PREVIEW_ENABLED&&perms.data?.draft===true&&r.status==="reviewed"&&r.evidence.difference_kind==="shortage"&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>setDraftId(r.id)}>معاينة قيد العجز</Button>}
    </div>)}
+   {ONEXA_INVENTORY_SHORTAGE_PREVIEW_ENABLED&&perms.data?.draft===true&&draftReview&&<InventoryShortagePreviewPanel key={draftReview.id} review={draftReview} principal={principal} onClose={()=>setDraftId("")}/>}
    {active&&perms.data?.decide&&<div className="border rounded-md p-3 space-y-2">
     <p className="font-bold">قرار المراجعة: {active.reference}</p>
     <label className="block text-sm">القرار<select className="block w-full border rounded p-2 bg-background" value={decision} disabled={busy} onChange={e=>setDecision(e.target.value==="rejected"?"rejected":"reviewed")}><option value="reviewed">تمت المراجعة (دون ترحيل)</option><option value="rejected">رفض المحضر</option></select></label>

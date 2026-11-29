@@ -20,3 +20,12 @@ const row={...scope,id:"review",tenant_id:"tenant",reference:"R1",evidence:resul
 assert.equal(validateCountReview(row,scope,"tenant"),row);
 for(const bad of [{...row,tenant_id:"foreign"},{...row,evidence:{...result,adjustment_authorized:true}},{...row,status:"reviewed",reviewed_by:"maker",reviewed_at:at,review_note:"same person"}])assert.throws(()=>validateCountReview(bad,scope,"tenant"));
 assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_COUNT_REVIEW=""'));
+
+const {validateShortageDraft}=await import("data:text/javascript;base64,"+Buffer.from(out).toString("base64"));
+const reviewed={...row,status:"reviewed",reviewed_by:"reviewer",reviewed_at:at,review_note:"independent"};
+const input={period:"2026-11",date:"2026-11-29",expense:"EXP",reason:"shortage"};
+const draft={...scope,source:"INVENTORY_SHORTAGE_JOURNAL_PREVIEW",review_id:row.id,reference:row.reference,period_code:input.period,accounting_date:input.date,reason:input.reason,shortage_quantity:"1.000000",estimated_amount:"10.0000",reviewed_by:"reviewer",mapping_requires_finance_confirmation:true,opening_balance_certified:false,physical_count_certified:false,adjustment_authorized:false,posted:false,lines:[{account_code:"EXP",debit:"10",credit:"0"},{account_code:"STOCK",debit:"0",credit:"10"}]};
+assert.equal(validateShortageDraft(draft,reviewed,input),draft);
+for(const bad of [{...draft,posted:true},{...draft,adjustment_authorized:true},{...draft,review_id:"foreign"},{...draft,estimated_amount:"9.99"},{...draft,lines:[draft.lines[0],{...draft.lines[1],credit:"9.9999"}]},{...draft,lines:[draft.lines[0],{...draft.lines[1],account_code:"EXP"}]}])assert.throws(()=>validateShortageDraft(bad,reviewed,input));
+assert.throws(()=>validateShortageDraft(draft,row,input));
+assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_SHORTAGE_PREVIEW=""'));
