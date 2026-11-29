@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] November 29 Phase 20 continuation: apply the same fiscal-period row SHARE lock to the strict B4 shared posting review candidate and identical disposable fixture, covering all publishers. Real concurrent closing UPDATE must hit a lock timeout during an in-flight post; a new post after closure must fail. CI and restored Staging acceptance pending; no hosted SQL applied.
+
 - [ ] November 29 Phase 20 source-only: B4 reversal review candidate and identical disposable fixture lock the open fiscal period, reject foreign-tenant source lines, compare the actual first contra journal's ordered lines and require the canonical reversal registry on first posting and replay. Negative rollback tests for closed period, corrupt first receipt, foreign source line and registry drift; CI pending. No hosted changes.
 - [x] November 29 Phase 19 source-only (PR #118, 5/5 CI passed): Gate64 independently validates posting permissions and actual B4 header receipt, rejects conflicting posted decisions and requires auditable approval completion. Synthetic native G42/G64 CI; seven real publisher Staging UATs still required.
 

@@ -271,6 +271,13 @@ function extractCoreFunction(source) {
   assert.ok(i>=0 && j>i, "B4 strict function boundaries required");
   return source.slice(i,j+endCore.length).trim();
 }
+assert.ok(b4StrictFixture.includes("and _accounting_date between p.starts_on and p.ends_on\n  for share;"),
+ "B4 must retain the fiscal period row lock until commit");
+assert.ok(b4IdempotencyConcurrency.includes("B4_CONCURRENT_PERIOD_CLOSE_BLOCKED") &&
+ b4IdempotencyConcurrency.includes("set local lock_timeout = '200ms'"),
+ "Actual concurrent fiscal close regression is required");
+assert.ok(b4StrictSmoke.includes("G58_B4_NEW_POST_IN_CLOSED_PERIOD_ACCEPTED"),
+ "Closed-period new posting regression is required");
 assert.equal(extractCoreFunction(b4StrictReview),extractCoreFunction(b4StrictFixture),
   "Strict B4 reviewed shared publisher must exactly match the isolated test version");
 assert.ok(b4LiveAudit.includes("MANUAL_JOURNAL_BLOCKED") &&
