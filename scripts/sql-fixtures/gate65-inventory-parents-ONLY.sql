@@ -90,18 +90,21 @@ select m.tenant_id,m.user_id,'finance','approve' from public.onexa_workspace_mem
 insert into public.fixture_module_grants
 select m.tenant_id,m.user_id,'finance','create' from public.onexa_workspace_memberships m on conflict do nothing;
 
--- Gate62 catalog shape ONLY for handoff tests, not Gate63 runtime or approval UAT.
-create table public.onexa_approval_workflows(
- id uuid primary key default gen_random_uuid(),tenant_id text not null,process_key text not null,
- is_active boolean not null default true,allow_creator_approval boolean not null default false,
- allow_same_actor_all_steps boolean not null default false,version integer not null default 1,
- unique(tenant_id,process_key));
-create table public.onexa_approval_workflow_steps(
- id uuid primary key default gen_random_uuid(),tenant_id text not null,
- workflow_id uuid not null references public.onexa_approval_workflows(id),step_order integer not null,
- action_key text not null,assignee_kind text not null,assignee_user_id uuid,
- minimum_approvals integer not null default 1,is_required boolean not null default true,
- unique(workflow_id,step_order));
+-- Minimal synthetic workspace/profile surfaces for ACTUAL Gate62/63 SQL.
+-- Never use these parents in Staging or production.
+create table if not exists public.onexa_workspace(tenant_id text primary key);
+alter table public.onexa_workspace_memberships add column if not exists role_key text not null default 'workspace_owner';
+create table if not exists public.profiles(id uuid primary key);
+alter table public.profiles add column if not exists tenant_id text,
+ add column if not exists status text, add column if not exists department_id uuid,
+ add column if not exists manager_id uuid;
+alter table public.onexa_business_documents
+ add column if not exists party_name_snapshot text,
+ add column if not exists submitted_by uuid,add column if not exists submitted_at timestamptz,
+ add column if not exists approved_by uuid,add column if not exists approved_at timestamptz,
+ add column if not exists rejected_by uuid,add column if not exists rejected_at timestamptz;
+-- Gate62 installs the real separation predicate before Gate65 compiles.
+drop function public.onexa_approval_separation_required(text,text);
 insert into public.fixture_module_grants
 select m.tenant_id,m.user_id,p.module,p.action from public.onexa_workspace_memberships m
 cross join(values('inventory','approve'),('finance','post')) p(module,action) on conflict do nothing;

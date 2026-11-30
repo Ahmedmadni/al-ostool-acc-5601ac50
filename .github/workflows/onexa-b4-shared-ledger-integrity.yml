@@ -138,6 +138,10 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate38-depreciation-integrity-smoke.sql
       - name: Prepare disposable inventory parents and synthetic approval stub
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate65-inventory-parents-ONLY.sql
+      - name: Compile actual Gate62 workflow configuration and Gate63 runtime
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate62_tenant_approval_workflows.sql
+          psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate63_approval_workflow_runtime.sql
       - name: Compile actual Gate65 stock posting package
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate65_inventory_gl_posting.sql
       - name: Compile read-only stock rollforward diagnostic
