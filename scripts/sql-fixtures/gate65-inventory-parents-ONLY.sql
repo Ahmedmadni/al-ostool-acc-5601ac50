@@ -89,3 +89,19 @@ select m.tenant_id,m.user_id,'finance','approve' from public.onexa_workspace_mem
 
 insert into public.fixture_module_grants
 select m.tenant_id,m.user_id,'finance','create' from public.onexa_workspace_memberships m on conflict do nothing;
+
+-- Gate62 catalog shape ONLY for handoff tests, not Gate63 runtime or approval UAT.
+create table public.onexa_approval_workflows(
+ id uuid primary key default gen_random_uuid(),tenant_id text not null,process_key text not null,
+ is_active boolean not null default true,allow_creator_approval boolean not null default false,
+ allow_same_actor_all_steps boolean not null default false,version integer not null default 1,
+ unique(tenant_id,process_key));
+create table public.onexa_approval_workflow_steps(
+ id uuid primary key default gen_random_uuid(),tenant_id text not null,
+ workflow_id uuid not null references public.onexa_approval_workflows(id),step_order integer not null,
+ action_key text not null,assignee_kind text not null,assignee_user_id uuid,
+ minimum_approvals integer not null default 1,is_required boolean not null default true,
+ unique(workflow_id,step_order));
+insert into public.fixture_module_grants
+select m.tenant_id,m.user_id,p.module,p.action from public.onexa_workspace_memberships m
+cross join(values('inventory','approve'),('finance','post')) p(module,action) on conflict do nothing;
