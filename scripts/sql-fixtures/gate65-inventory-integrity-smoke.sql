@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid; control_doc uuid; control_wf uuid; control_instance uuid; adjustment_instance uuid; review_step uuid; approve_step uuid;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid; control_doc uuid; control_wf uuid; control_instance uuid; adjustment_instance uuid; review_step uuid; approve_step uuid; publish_contract jsonb;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -436,6 +436,27 @@ begin
  or (select count(*) from public.onexa_approval_decisions where instance_id=adjustment_instance and decision='approved')<>2
  or not exists(select 1 from public.onexa_business_documents where id=adjustment_doc and status='approved' and posted_journal_id is null)
  then raise exception 'G65_DEDICATED_APPROVAL_RECEIPT_FAILED'; end if;
+ perform set_config('test.user_id',reviewer::text,true);
+ -- Only the assigned independent poster may prepare the locked contract.
+ begin
+ perform onexa_private.inventory_adjustment_publish_contract(replacement_proposal_id);
+ raise exception 'G65_UNASSIGNED_PUBLISH_CONTRACT_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_PUBLISH_FORBIDDEN' then raise; end if; end;
+ perform set_config('test.user_id','a0000000-0000-4000-8000-000000000015',true);
+ publish_contract:=onexa_private.inventory_adjustment_publish_contract(replacement_proposal_id);
+ if publish_contract->>'posting_authorized' is distinct from 'false'
+ or publish_contract->>'posted' is distinct from 'false'
+ or publish_contract->>'movement_type' is distinct from 'adjustment_out'
+ or (publish_contract->>'quantity_delta')::numeric is distinct from -1::numeric
+ or (publish_contract->>'value_delta')::numeric is distinct from -10::numeric
+ or (publish_contract->>'after_quantity')::numeric is distinct from 5::numeric
+ or (publish_contract->>'after_value')::numeric is distinct from 50::numeric
+ or jsonb_typeof(publish_contract->'journal_lines'->0->'debit') is distinct from 'number'
+ or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
+ or exists(select 1 from public.onexa_inventory_movements where source_document_id=adjustment_doc)
+ then raise exception 'G65_PUBLISH_CONTRACT_INVALID_OR_MUTATED_LEDGER'; end if;
+ if has_function_privilege('authenticated','onexa_private.inventory_adjustment_publish_contract(uuid)','EXECUTE')
+ then raise exception 'G65_PUBLISH_CONTRACT_EXPOSED'; end if;
  perform set_config('test.user_id',reviewer::text,true);
  perform public.onexa_cancel_reviewed_inventory_adjustment(replacement_proposal_id,'withdraw approved adjustment');
  if not exists(select 1 from public.onexa_approval_instances where id=adjustment_instance and status='cancelled')
