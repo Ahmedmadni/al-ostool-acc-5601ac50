@@ -1,4 +1,4 @@
--- Actual Gate65 and strict B4; synthetic inventory/approval parents only.
+-- Actual Gate65, strict B4 and Gate62/63; synthetic workspace parents and Gate64 trigger stub.
 begin;
 do $test$
 declare
@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid; control_doc uuid; control_wf uuid; control_instance uuid;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -245,11 +245,12 @@ begin
  perform public.onexa_prepare_inventory_adjustment_handoff(replacement_proposal_id);
  raise exception 'G65_FALLBACK_WORKFLOW_ACCEPTED';
  exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_DEDICATED_WORKFLOW_REQUIRED' then raise; end if; end;
- insert into public.onexa_approval_workflows(tenant_id,process_key) values('tenant-smoke-A','inventory_adjustment') returning id into wf_id;
- insert into public.onexa_approval_workflow_steps(tenant_id,workflow_id,step_order,action_key,assignee_kind,assignee_user_id)
- values('tenant-smoke-A',wf_id,1,'review','user','a0000000-0000-4000-8000-000000000013'),
- ('tenant-smoke-A',wf_id,2,'approve','user','a0000000-0000-4000-8000-000000000014'),
- ('tenant-smoke-A',wf_id,3,'post','user','a0000000-0000-4000-8000-000000000015');
+ insert into public.onexa_approval_workflows(tenant_id,process_key,name_ar,created_by,updated_by)
+ values('tenant-smoke-A','inventory_adjustment','Adjustment review',reviewer,reviewer) returning id into wf_id;
+ insert into public.onexa_approval_workflow_steps(tenant_id,workflow_id,step_order,name_ar,action_key,assignee_kind,assignee_user_id)
+ values('tenant-smoke-A',wf_id,1,'Review','review','user','a0000000-0000-4000-8000-000000000013'),
+ ('tenant-smoke-A',wf_id,2,'Approve','approve','user','a0000000-0000-4000-8000-000000000014'),
+ ('tenant-smoke-A',wf_id,3,'Post','post','user','a0000000-0000-4000-8000-000000000015');
  begin
  update public.onexa_approval_workflow_steps set assignee_user_id=reviewer where workflow_id=wf_id and action_key='post';
  begin
@@ -286,6 +287,51 @@ begin
  and l.quantity=1 and l.net_amount=10 and d.posted_journal_id is null)
  or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
  then raise exception 'G65_PROTECTED_DRAFT_INVALID'; end if;
+ -- Exercise actual Gate63, not a fake approval status setter. A configured
+ -- workflow alone must not bypass the dedicated protected draft guard.
+ begin
+ perform public.onexa_transition_business_document(adjustment_doc,'submitted','generic path');
+ raise exception 'G65_GATE63_GENERIC_SUBMISSION_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_DRAFT_IMMUTABLE' then raise; end if; end;
+ if exists(select 1 from public.onexa_approval_instances where document_id=adjustment_doc)
+ or exists(select 1 from public.onexa_approval_decisions where document_id=adjustment_doc)
+ or not exists(select 1 from public.onexa_business_documents where id=adjustment_doc and status='draft')
+ then raise exception 'G65_GATE63_PARTIAL_APPROVAL_CREATED'; end if;
+ -- Positive control: actual runtime executes an ordinary inventory workflow.
+ -- Roll back all control records; no stock posting in this test.
+ begin
+ insert into public.onexa_approval_workflows(tenant_id,process_key,name_ar,created_by,updated_by)
+ values('tenant-smoke-A','inventory_issue','Control inventory approval',reviewer,reviewer) returning id into control_wf;
+ insert into public.onexa_approval_workflow_steps(tenant_id,workflow_id,step_order,name_ar,action_key,assignee_kind,assignee_user_id)
+ select tenant_id,control_wf,step_order,name_ar,action_key,assignee_kind,assignee_user_id
+ from public.onexa_approval_workflow_steps where workflow_id=wf_id;
+ control_doc:=gen_random_uuid();
+ insert into public.onexa_business_documents(id,tenant_id,legal_entity_id,branch_id,module_key,document_type,status,created_by,document_number)
+ values(control_doc,'tenant-smoke-A',e,b,'inventory','inventory_issue','draft',reviewer,'CONTROL-G63');
+ if public.onexa_transition_business_document(control_doc,'submitted','control') is distinct from 'submitted'
+ then raise exception 'G65_GATE63_CONTROL_SUBMIT_FAILED'; end if;
+ select id into strict control_instance from public.onexa_approval_instances where document_id=control_doc and status='active';
+ begin
+ perform public.onexa_transition_business_document(control_doc,'approved','wrong actor');
+ raise exception 'G65_GATE63_WRONG_ACTOR_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_APPROVAL_STEP_NOT_ASSIGNED_TO_ACTOR' then raise; end if; end;
+ perform set_config('test.user_id','a0000000-0000-4000-8000-000000000013',true);
+ if public.onexa_transition_business_document(control_doc,'approved','review') is distinct from 'submitted'
+ then raise exception 'G65_GATE63_CONTROL_REVIEW_FAILED'; end if;
+ perform set_config('test.user_id','a0000000-0000-4000-8000-000000000014',true);
+ -- Keep volatile transition execution separate from subsequent evidence reads:
+ -- SQL subqueries inside the same expression may use the earlier snapshot.
+ if public.onexa_transition_business_document(control_doc,'approved','approve') is distinct from 'approved'
+ then raise exception 'G65_GATE63_CONTROL_APPROVAL_STATUS_FAILED'; end if;
+ if not exists(select 1 from public.onexa_approval_instances i join public.onexa_approval_workflow_steps s on s.id=i.current_step_id
+ where i.id=control_instance and i.status='awaiting_post' and s.action_key='post')
+ then raise exception 'G65_GATE63_CONTROL_POST_STEP_FAILED'; end if;
+ if (select count(*) from public.onexa_approval_decisions where instance_id=control_instance and decision='approved')<>2
+ then raise exception 'G65_GATE63_CONTROL_DECISION_COUNT_FAILED'; end if;
+ raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ perform set_config('test.user_id',reviewer::text,true);
+ if (select count(*) from public.onexa_journal_headers)<>prior_journal_count then raise exception 'G65_GATE63_MUTATED_LEDGER'; end if;
  begin
  update public.onexa_business_documents set status='submitted' where id=adjustment_doc;
  raise exception 'G65_DRAFT_GENERIC_SUBMISSION_ALLOWED';
