@@ -498,12 +498,61 @@ begin
  or not exists(select 1 from onexa_private.inventory_adjustment_post_receipts receipt where receipt.proposal_id=replacement_proposal_id and journal_id=posted_adjustment)
  or not exists(select 1 from public.onexa_approval_instances where id=adjustment_instance and status='completed')
  then raise exception 'G65_ATOMIC_POST_INVALID'; end if;
+ if onexa_private.post_inventory_adjustment_atomic(replacement_proposal_id) is distinct from posted_adjustment
+ then raise exception 'G65_HISTORICAL_REPLAY_FAILED'; end if;
+ if (select count(*) from public.onexa_journal_headers)<>prior_journal_count+1
+ or (select count(*) from public.onexa_inventory_movements where source_document_id=adjustment_doc)<>1
+ or (select count(*) from public.onexa_approval_decisions where instance_id=adjustment_instance)<>3
+ then raise exception 'G65_REPLAY_DUPLICATED_WRITES'; end if;
+ if to_regprocedure('public.onexa_inventory_adjustment_movement_verified(uuid)') is not null then
+ perform set_config('test.user_id',reviewer::text,true);
+ if not exists(select 1 from public.onexa_inventory_stock_rollforward where item_id=item
+ and diagnostic_status='recorded_movements_agree' and recorded_quantity=5 and recorded_value=50
+ and quantity_difference=0 and value_difference=0 and not physical_count_certified)
+ then raise exception 'G65_ADJUSTMENT_ROLLFORWARD_NOT_RECONCILED'; end if;
+ -- GL-only reversal must remain blocked even for an otherwise valid journal.
+ begin
+ perform public.onexa_reverse_journal(posted_adjustment,current_day,current_period,'forbidden adjustment reversal');
+ raise exception 'G65_ADJUSTMENT_GL_ONLY_REVERSAL_ALLOWED';
+ exception when others then
+ if sqlerrm not in ('ONEXA_ADJUSTMENT_ATOMIC_PUBLISHER_REQUIRED','ONEXA_INVENTORY_STOCK_COMPENSATION_REQUIRED') then raise; end if;
+ end;
+ if (select count(*) from public.onexa_journal_headers)<>prior_journal_count+1
+ or not exists(select 1 from public.onexa_journal_headers where id=posted_adjustment and state='posted' and reversal_journal_id is null)
+ then raise exception 'G65_ADJUSTMENT_REVERSAL_PARTIAL_WRITE'; end if;
+ perform set_config('test.tenant_id','tenant-smoke-B',true);
+ perform set_config('test.user_id','b0000000-0000-4000-8000-000000000011',true);
+ if public.onexa_inventory_adjustment_movement_verified((select receipt.movement_id from onexa_private.inventory_adjustment_post_receipts receipt
+ where receipt.proposal_id=replacement_proposal_id)) is distinct from false
+ then raise exception 'G65_FOREIGN_ADJUSTMENT_RECEIPT_VISIBLE'; end if;
+ perform set_config('test.tenant_id','tenant-smoke-A',true);
+ perform set_config('test.user_id','a0000000-0000-4000-8000-000000000015',true);
+ end if;
+ -- A balanced but different GL entry must not pass historical verification.
+ begin
+ update public.onexa_journal_lines set account_code='G65-GRNI' where journal_id=posted_adjustment and line_number=1;
+ if to_regprocedure('public.onexa_inventory_adjustment_movement_verified(uuid)') is not null
+ and not exists(select 1 from public.onexa_inventory_stock_rollforward where item_id=item
+ and diagnostic_status='movement_evidence_invalid' and invalid_movement_count=1)
+ then raise exception 'G65_ROLLFORWARD_ACCEPTED_BALANCED_TAMPER'; end if;
  begin
  perform onexa_private.post_inventory_adjustment_atomic(replacement_proposal_id);
- raise exception 'G65_UNVERIFIED_POST_RETRY_ALLOWED';
- exception when others then
- if sqlerrm='G65_UNVERIFIED_POST_RETRY_ALLOWED' then raise; end if;
- end;
+ raise exception 'G65_TAMPERED_REPLAY_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_REPLAY_RECEIPT_INVALID' then raise; end if; end;
+ raise exception 'G65_ROLLBACK_TAMPER';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_TAMPER' then raise; end if; end;
+ -- A later stock event or fiscal close must not invalidate a historical receipt.
+ begin
+ update public.onexa_inventory_balances set quantity_on_hand=4,inventory_value=40 where item_id=item;
+ update public.onexa_fiscal_periods set status='closed' where tenant_id='tenant-smoke-A' and legal_entity_id=e and period_code=current_period;
+ if onexa_private.post_inventory_adjustment_atomic(replacement_proposal_id) is distinct from posted_adjustment
+ then raise exception 'G65_HISTORICAL_REPLAY_RECALCULATED'; end if;
+ if not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=4 and inventory_value=40)
+ then raise exception 'G65_HISTORICAL_REPLAY_CHANGED_LATER_BALANCE'; end if;
+ raise exception 'G65_ROLLBACK_LATER_STOCK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_LATER_STOCK_FIXTURE' then raise; end if; end;
+ if has_function_privilege('authenticated','onexa_private.verify_inventory_adjustment_post_receipt(uuid)','EXECUTE')
+ then raise exception 'G65_REPLAY_VERIFIER_EXPOSED'; end if;
  perform set_config('test.user_id',reviewer::text,true);
  begin
  perform public.onexa_cancel_reviewed_inventory_adjustment(replacement_proposal_id,'cannot cancel posted adjustment');
