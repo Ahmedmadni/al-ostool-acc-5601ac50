@@ -1,6 +1,6 @@
 -- REVIEW ONLY. Materialize one protected Gate34 draft from a reviewed
--- handoff. Deliberately prohibit submission/posting until real Gate63/64
--- integration, dedicated source type and atomic publisher are accepted.
+-- handoff. Dedicated submission may create an actual Gate63 review task.
+-- Review decisions and posting remain blocked pending their own contracts.
 begin;
 create table if not exists public.onexa_inventory_adjustment_documents(
  handoff_id uuid primary key references public.onexa_inventory_adjustment_handoffs(id),
@@ -18,6 +18,21 @@ create policy onexa_adjustment_document_link_read on public.onexa_inventory_adju
 revoke all on public.onexa_inventory_adjustment_documents from public,anon,authenticated;
 grant select on public.onexa_inventory_adjustment_documents to authenticated;
 
+-- Transaction-local capability: no user-settable GUC is accepted as proof.
+-- Only the narrowly scoped server RPC/cancellation trigger inserts a permit.
+create table if not exists onexa_private.adjustment_submission_permits(
+ document_id uuid primary key,tenant_id text not null,actor_id uuid not null,
+ transaction_id bigint not null,operation text not null check(operation in ('submit','cancel'))
+);
+revoke all on onexa_private.adjustment_submission_permits from public,anon,authenticated;
+create or replace function onexa_private.has_adjustment_submission_permit(_doc uuid,_operation text)
+returns boolean language sql volatile security definer set search_path=pg_catalog,public as $permit$
+ select exists(select 1 from onexa_private.adjustment_submission_permits p
+ where p.document_id=_doc and p.tenant_id=onexa_private.claim_tenant_id()
+ and p.actor_id=auth.uid() and p.transaction_id=txid_current() and p.operation=_operation);
+$permit$;
+revoke all on function onexa_private.has_adjustment_submission_permit(uuid,text) from public,anon,authenticated;
+
 -- The private link is reserved within the creation transaction; deferred FKs
 -- require both rows by commit. A client cannot fabricate the link or reuse it.
 create or replace function onexa_private.guard_adjustment_document_draft()
@@ -33,7 +48,15 @@ begin
  if old.document_type<>'inventory_adjustment' and new.document_type<>'inventory_adjustment' then return new; end if;
  select * into _link from public.onexa_inventory_adjustment_documents where document_id=old.id;
  select * into _p from public.onexa_inventory_adjustment_proposals where id=_link.proposal_id and tenant_id=_link.tenant_id;
- if old.document_type='inventory_adjustment' and old.status='draft' and new.status='cancelled'
+ if old.document_type='inventory_adjustment' and old.status='draft' and new.status='submitted'
+ and _p.status='reviewed' and _p.cancelled_at is null
+ and onexa_private.has_adjustment_submission_permit(old.id,'submit')
+ and new.submitted_by=auth.uid() and new.submitted_at is not null
+ and (to_jsonb(new)-array['status','submitted_by','submitted_at','updated_at'])=
+     (to_jsonb(old)-array['status','submitted_by','submitted_at','updated_at'])
+ then return new; end if;
+ if old.document_type='inventory_adjustment' and old.status in ('draft','submitted') and new.status='cancelled'
+ and onexa_private.has_adjustment_submission_permit(old.id,'cancel')
  and _p.cancelled_at is not null and _p.cancelled_by=auth.uid()
  and new.cancelled_by=_p.cancelled_by and new.cancelled_at=_p.cancelled_at
  and (to_jsonb(new)-array['status','cancelled_by','cancelled_at','updated_at'])=
@@ -93,18 +116,80 @@ drop trigger if exists onexa_adjustment_document_line_guard on public.onexa_busi
 create trigger onexa_adjustment_document_line_guard before insert or update or delete on public.onexa_business_document_lines
 for each row execute function onexa_private.guard_adjustment_document_line();
 
--- Cancellation is atomic with the original proposal release. No generic
--- transition can submit, approve, post, delete or edit this protected draft.
+-- Gate63's first review inserts a decision and can advance without changing
+-- the header. Protect the runtime tables too; a header guard alone is unsafe.
+create or replace function onexa_private.guard_adjustment_approval_instance()
+returns trigger language plpgsql security definer set search_path=pg_catalog,public as $guard$
+declare _linked boolean:=false;
+begin
+ if tg_op<>'INSERT' then
+ select exists(select 1 from public.onexa_inventory_adjustment_documents where document_id=old.document_id) into _linked;
+ if _linked then
+ if tg_op='UPDATE' and old.status='active' and new.status='cancelled'
+ and onexa_private.has_adjustment_submission_permit(old.document_id,'cancel')
+ and (to_jsonb(new)-array['status','completed_at','updated_at'])=(to_jsonb(old)-array['status','completed_at','updated_at'])
+ then return new; end if;
+ raise exception 'ONEXA_ADJUSTMENT_APPROVAL_MUTATION_FORBIDDEN';
+ end if;
+ if tg_op='DELETE' then return old; end if;
+ end if;
+ if exists(select 1 from public.onexa_inventory_adjustment_documents where document_id=new.document_id) then
+ if tg_op='INSERT' and new.status='active' and new.started_by=auth.uid()
+ and onexa_private.has_adjustment_submission_permit(new.document_id,'submit') then return new; end if;
+ raise exception 'ONEXA_ADJUSTMENT_APPROVAL_MUTATION_FORBIDDEN';
+ end if;
+ return new;
+end;
+$guard$;
+drop trigger if exists onexa_guard_adjustment_approval_instance on public.onexa_approval_instances;
+create trigger onexa_guard_adjustment_approval_instance before insert or update or delete on public.onexa_approval_instances
+for each row execute function onexa_private.guard_adjustment_approval_instance();
+create or replace function onexa_private.guard_adjustment_approval_decision()
+returns trigger language plpgsql security definer set search_path=pg_catalog,public as $guard$
+begin
+ if tg_op<>'INSERT' then
+ if exists(select 1 from public.onexa_inventory_adjustment_documents l
+ where l.document_id=old.document_id or exists(select 1 from public.onexa_approval_instances i where i.id=old.instance_id and i.document_id=l.document_id))
+ then raise exception 'ONEXA_ADJUSTMENT_APPROVAL_MUTATION_FORBIDDEN'; end if;
+ if tg_op='DELETE' then return old; end if;
+ end if;
+ if exists(select 1 from public.onexa_inventory_adjustment_documents l
+ where l.document_id=new.document_id or exists(select 1 from public.onexa_approval_instances i where i.id=new.instance_id and i.document_id=l.document_id))
+ then raise exception 'ONEXA_ADJUSTMENT_APPROVAL_MUTATION_FORBIDDEN'; end if;
+ return new;
+end;
+$guard$;
+drop trigger if exists onexa_guard_adjustment_approval_decision on public.onexa_approval_decisions;
+create trigger onexa_guard_adjustment_approval_decision before insert or update or delete on public.onexa_approval_decisions
+for each row execute function onexa_private.guard_adjustment_approval_decision();
+revoke all on function onexa_private.guard_adjustment_approval_instance() from public,anon,authenticated;
+revoke all on function onexa_private.guard_adjustment_approval_decision() from public,anon,authenticated;
+
+-- Cancellation is atomic with the original proposal release and any active
+-- first-review instance. No general approval or posting is enabled.
 create or replace function onexa_private.cancel_linked_adjustment_draft()
 returns trigger language plpgsql security definer set search_path=pg_catalog,public as $cancel$
-declare _doc uuid; _old_setting text:=coalesce(current_setting('onexa.transition_authorized',true),'');
+declare _doc uuid; _status text; _instance uuid; _old_setting text:=coalesce(current_setting('onexa.transition_authorized',true),'');
 begin
  select document_id into _doc from public.onexa_inventory_adjustment_documents where proposal_id=new.id and tenant_id=new.tenant_id;
  if not found then return new; end if;
+ perform pg_advisory_xact_lock(hashtextextended(new.tenant_id||':approval:'||_doc::text,0));
+ select status into strict _status from public.onexa_business_documents where id=_doc and tenant_id=new.tenant_id for update;
+ if _status='submitted' then
+ select id into strict _instance from public.onexa_approval_instances where document_id=_doc and tenant_id=new.tenant_id and status='active' for update;
+ if exists(select 1 from public.onexa_approval_decisions where instance_id=_instance) then raise exception 'ONEXA_ADJUSTMENT_LINKED_DRAFT_CANCEL_FAILED'; end if;
+ elsif _status is distinct from 'draft' then raise exception 'ONEXA_ADJUSTMENT_LINKED_DRAFT_CANCEL_FAILED'; end if;
+ insert into onexa_private.adjustment_submission_permits values(_doc,new.tenant_id,auth.uid(),txid_current(),'cancel');
  perform set_config('onexa.transition_authorized','true',true);
  update public.onexa_business_documents set status='cancelled',cancelled_by=new.cancelled_by,cancelled_at=new.cancelled_at
- where id=_doc and tenant_id=new.tenant_id and status='draft';
+ where id=_doc and tenant_id=new.tenant_id and status=_status;
  if not found then raise exception 'ONEXA_ADJUSTMENT_LINKED_DRAFT_CANCEL_FAILED'; end if;
+ if _instance is not null then
+ update public.onexa_approval_instances set status='cancelled',completed_at=now(),updated_at=now()
+ where id=_instance and tenant_id=new.tenant_id and status='active';
+ if not found then raise exception 'ONEXA_ADJUSTMENT_LINKED_DRAFT_CANCEL_FAILED'; end if;
+ end if;
+ delete from onexa_private.adjustment_submission_permits where document_id=_doc and transaction_id=txid_current();
  perform set_config('onexa.transition_authorized',_old_setting,true);
  return new;
 end;
@@ -154,6 +239,56 @@ begin
  return _doc;
 end;
 $create$;
+-- Explicit maker submission; revalidate the same handoff under its locks.
+-- Actual Gate63 creates the instance; verify exact snapshot before committing.
+create or replace function public.onexa_submit_inventory_adjustment_draft(_proposal_id uuid)
+returns uuid language plpgsql security definer set search_path=pg_catalog,public as $submit$
+declare _actor uuid:=auth.uid(); _tenant text:=onexa_private.claim_tenant_id(); _hid uuid; _doc uuid;
+ _h public.onexa_inventory_adjustment_handoffs%rowtype;
+ _d public.onexa_business_documents%rowtype; _i public.onexa_approval_instances%rowtype;
+ _old_setting text:=coalesce(current_setting('onexa.transition_authorized',true),'');
+ _old_reason text:=coalesce(current_setting('onexa.transition_reason',true),'');
+begin
+ if _actor is null or nullif(_tenant,'') is null
+ or onexa_private.has_module_action(_actor,'inventory','submit') is not true
+ or onexa_private.has_module_action(_actor,'finance','submit') is not true
+ then raise exception 'ONEXA_ADJUSTMENT_SUBMISSION_FORBIDDEN'; end if;
+ _hid:=public.onexa_prepare_inventory_adjustment_handoff(_proposal_id);
+ select * into strict _h from public.onexa_inventory_adjustment_handoffs where id=_hid and tenant_id=_tenant;
+ select document_id into _doc from public.onexa_inventory_adjustment_documents
+ where handoff_id=_hid and proposal_id=_proposal_id and tenant_id=_tenant and created_by=_actor;
+ if not found then raise exception 'ONEXA_ADJUSTMENT_DRAFT_REQUIRED'; end if;
+ perform pg_advisory_xact_lock(hashtextextended(_tenant||':approval:'||_doc::text,0));
+ select * into strict _d from public.onexa_business_documents where id=_doc and tenant_id=_tenant for update;
+ if _d.created_by is distinct from _actor or _d.document_type is distinct from 'inventory_adjustment'
+ or _d.status not in ('draft','submitted') or _d.posted_journal_id is not null
+ or _d.source_snapshot is distinct from _h.source_envelope||jsonb_build_object('handoff_id',_hid)
+ then raise exception 'ONEXA_ADJUSTMENT_DRAFT_RECEIPT_INVALID'; end if;
+ if _d.status='draft' then
+ if public.onexa_create_inventory_adjustment_draft(_proposal_id) is distinct from _doc
+ or exists(select 1 from public.onexa_approval_instances where document_id=_doc)
+ then raise exception 'ONEXA_ADJUSTMENT_DRAFT_RECEIPT_INVALID'; end if;
+ insert into onexa_private.adjustment_submission_permits values(_doc,_tenant,_actor,txid_current(),'submit');
+ if public.onexa_transition_business_document(_doc,'submitted','dedicated inventory adjustment submission') is distinct from 'submitted'
+ then raise exception 'ONEXA_ADJUSTMENT_SUBMISSION_FAILED'; end if;
+ delete from onexa_private.adjustment_submission_permits where document_id=_doc and transaction_id=txid_current();
+ perform set_config('onexa.transition_authorized',_old_setting,true);
+ perform set_config('onexa.transition_reason',_old_reason,true);
+ end if;
+ select * into strict _i from public.onexa_approval_instances where document_id=_doc and tenant_id=_tenant for update;
+ if _i.status is distinct from 'active' or _i.workflow_id is distinct from _h.workflow_id
+ or _i.workflow_version is distinct from _h.workflow_version or _i.workflow_snapshot is distinct from _h.workflow_snapshot
+ or _i.started_by is distinct from _actor
+ or _i.current_step_id is distinct from (_h.workflow_snapshot->'steps'->0->>'id')::uuid
+ or _i.current_step_order is distinct from (_h.workflow_snapshot->'steps'->0->>'step_order')::integer
+ or exists(select 1 from public.onexa_approval_decisions where instance_id=_i.id)
+ or not exists(select 1 from public.onexa_business_documents where id=_doc and status='submitted' and submitted_by=_actor and posted_journal_id is null)
+ then raise exception 'ONEXA_ADJUSTMENT_SUBMISSION_RECEIPT_INVALID'; end if;
+ return _i.id;
+end;
+$submit$;
+revoke all on function public.onexa_submit_inventory_adjustment_draft(uuid) from public,anon,authenticated;
+grant execute on function public.onexa_submit_inventory_adjustment_draft(uuid) to authenticated;
 revoke all on function onexa_private.guard_adjustment_document_draft() from public,anon,authenticated;
 revoke all on function onexa_private.guard_adjustment_document_line() from public,anon,authenticated;
 revoke all on function onexa_private.cancel_linked_adjustment_draft() from public,anon,authenticated;

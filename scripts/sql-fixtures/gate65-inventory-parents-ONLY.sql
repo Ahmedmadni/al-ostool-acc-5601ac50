@@ -107,7 +107,7 @@ alter table public.onexa_business_documents
 drop function public.onexa_approval_separation_required(text,text);
 insert into public.fixture_module_grants
 select m.tenant_id,m.user_id,p.module,p.action from public.onexa_workspace_memberships m
-cross join(values('inventory','approve'),('finance','post')) p(module,action) on conflict do nothing;
+cross join(values('inventory','approve'),('inventory','submit'),('finance','post')) p(module,action) on conflict do nothing;
 
 -- Additional Gate34 draft columns, synthetic parent only.
 alter table public.onexa_business_documents add column if not exists cancelled_by uuid,add column if not exists cancelled_at timestamptz;

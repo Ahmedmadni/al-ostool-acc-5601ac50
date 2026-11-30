@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid; control_doc uuid; control_wf uuid; control_instance uuid;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid; control_doc uuid; control_wf uuid; control_instance uuid; adjustment_instance uuid;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -353,6 +353,37 @@ begin
  then raise exception 'G65_LINKED_DRAFT_CANCEL_FAILED'; end if;
  raise exception 'G65_ROLLBACK_FIXTURE';
  exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ -- Dedicated submission uses actual Gate63 and the immutable handoff.
+ begin
+ adjustment_instance:=public.onexa_submit_inventory_adjustment_draft(replacement_proposal_id);
+ if adjustment_instance is null then raise exception 'G65_ADJUSTMENT_SUBMISSION_MISSING'; end if;
+ if public.onexa_submit_inventory_adjustment_draft(replacement_proposal_id) is distinct from adjustment_instance
+ then raise exception 'G65_ADJUSTMENT_SUBMISSION_DUPLICATED'; end if;
+ if not exists(select 1 from public.onexa_approval_instances i join public.onexa_inventory_adjustment_handoffs h on h.id=handoff_id
+ where i.id=adjustment_instance and i.document_id=adjustment_doc and i.workflow_snapshot=h.workflow_snapshot and i.status='active')
+ or not exists(select 1 from public.onexa_business_documents where id=adjustment_doc and status='submitted' and posted_journal_id is null)
+ or exists(select 1 from onexa_private.adjustment_submission_permits where document_id=adjustment_doc)
+ then raise exception 'G65_ADJUSTMENT_SUBMISSION_RECEIPT_INVALID'; end if;
+ perform set_config('test.user_id','a0000000-0000-4000-8000-000000000013',true);
+ begin
+ perform public.onexa_transition_business_document(adjustment_doc,'approved','generic review forbidden');
+ raise exception 'G65_GENERIC_ADJUSTMENT_REVIEW_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_APPROVAL_MUTATION_FORBIDDEN' then raise; end if; end;
+ if exists(select 1 from public.onexa_approval_decisions where instance_id=adjustment_instance)
+ then raise exception 'G65_GENERIC_ADJUSTMENT_PARTIAL_DECISION'; end if;
+ perform set_config('test.user_id',reviewer::text,true);
+ perform public.onexa_cancel_reviewed_inventory_adjustment(replacement_proposal_id,'withdraw submitted adjustment');
+ if not exists(select 1 from public.onexa_approval_instances where id=adjustment_instance and status='cancelled')
+ or not exists(select 1 from public.onexa_business_documents where id=adjustment_doc and status='cancelled')
+ or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
+ then raise exception 'G65_SUBMITTED_ADJUSTMENT_CANCEL_FAILED'; end if;
+ raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ if has_table_privilege('authenticated','onexa_private.adjustment_submission_permits','INSERT')
+ or has_table_privilege('authenticated','onexa_private.adjustment_submission_permits','UPDATE')
+ or has_table_privilege('authenticated','onexa_private.adjustment_submission_permits','DELETE')
+ then raise exception 'G65_SUBMISSION_PERMIT_EXPOSED'; end if;
  if has_table_privilege('authenticated','public.onexa_inventory_adjustment_documents','INSERT')
  or has_table_privilege('authenticated','public.onexa_inventory_adjustment_documents','UPDATE')
  or has_table_privilege('authenticated','public.onexa_inventory_adjustment_documents','DELETE') then raise exception 'G65_DRAFT_LINK_DIRECT_WRITE_ALLOWED'; end if;
