@@ -188,5 +188,7 @@ jobs:
 
       - name: Compile private atomic adjustment publisher (no user grant)
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_adjustment_atomic_publisher_REVIEW_ONLY.sql
+      - name: Compile receipt-aware stock rollforward (read-only)
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_adjustment_rollforward_REVIEW_ONLY.sql
       - name: Verify atomic adjustment with actual Gate64 and injected late failure
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate65-inventory-integrity-smoke.sql
