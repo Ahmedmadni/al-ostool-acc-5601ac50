@@ -166,6 +166,8 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_adjustment_draft_REVIEW_ONLY.sql
       - name: Reserve dedicated adjustment source type with unconditional journal hold
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_adjustment_b4_source_REVIEW_ONLY.sql
+      - name: Compile private locked inventory adjustment publishing contract
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_adjustment_publish_contract_REVIEW_ONLY.sql
       - name: Verify weighted-average stock value and exact movement receipts
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate65-inventory-integrity-smoke.sql
       - name: Extend disposable invoice receipt parents
