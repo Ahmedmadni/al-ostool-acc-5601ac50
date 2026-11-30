@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -139,6 +139,44 @@ begin
  or preview->'lines'->1->>'account_code' is distinct from 'G65-STOCK'
  or (preview->'lines'->0->>'debit')::numeric<>(preview->'lines'->1->>'credit')::numeric then
   raise exception 'G65_ADJUSTMENT_DRAFT_INVALID'; end if;
+ current_period:=to_char(now() at time zone 'UTC','YYYY-MM');current_day:=(now() at time zone 'UTC')::date;
+ shortage_preview:=preview;
+ excess_preview:=public.onexa_preview_inventory_excess_adjustment(excess_review_id,current_period,current_day,'G65-GRNI','synthetic review-only offset');
+ begin
+ perform public.onexa_submit_inventory_adjustment_proposal(count_review_id,current_period,current_day,'G65-COST','synthetic shortage',shortage_preview||'{"posted":true}'::jsonb);
+ raise exception 'G65_TAMPERED_PROPOSAL_ACCEPTED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_PREVIEW_CHANGED' then raise; end if; end;
+ proposal_id:=public.onexa_submit_inventory_adjustment_proposal(count_review_id,current_period,current_day,'G65-COST','synthetic shortage',shortage_preview);
+ begin
+ perform public.onexa_submit_inventory_adjustment_proposal(excess_review_id,current_period,current_day,'G65-GRNI','synthetic review-only offset',excess_preview);
+ raise exception 'G65_COMPETING_PROPOSAL_ACCEPTED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_PROPOSAL_ALREADY_EXISTS_OR_SCOPE_HELD' then raise; end if; end;
+ begin
+ perform public.onexa_decide_inventory_adjustment_proposal(proposal_id,'reviewed','self');
+ raise exception 'G65_ADJUSTMENT_SELF_REVIEW_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_SELF_REVIEW_FORBIDDEN' then raise; end if; end;
+ perform set_config('test.user_id',reviewer::text,true);
+ begin
+ update public.onexa_fiscal_periods set status='closed' where tenant_id='tenant-smoke-A' and legal_entity_id=e and period_code=current_period;
+ begin
+ perform public.onexa_decide_inventory_adjustment_proposal(proposal_id,'reviewed','closed');
+ raise exception 'G65_CLOSED_PERIOD_PROPOSAL_ACCEPTED';
+ exception when others then if sqlerrm<>'ONEXA_COUNT_ADJUSTMENT_PERIOD_INVALID' then raise; end if; end;
+ raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ perform public.onexa_decide_inventory_adjustment_proposal(proposal_id,'rejected','synthetic conflict resolved by rejection');
+ excess_proposal_id:=public.onexa_submit_inventory_adjustment_proposal(excess_review_id,current_period,current_day,'G65-GRNI','synthetic review-only offset',excess_preview);
+ perform set_config('test.user_id',maker::text,true);
+ perform public.onexa_decide_inventory_adjustment_proposal(excess_proposal_id,'reviewed','independent proposal review only');
+ if not exists(select 1 from public.onexa_inventory_adjustment_proposals where id=excess_proposal_id and status='reviewed'
+ and evidence->'posted'='false'::jsonb and evidence->'adjustment_authorized'='false'::jsonb and reviewed_by=maker and submitted_by=reviewer)
+ or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
+ then raise exception 'G65_PROPOSAL_REVIEW_INVALID_OR_MUTATED_LEDGER'; end if;
+ if has_table_privilege('authenticated','public.onexa_inventory_adjustment_proposals','INSERT')
+ or has_table_privilege('authenticated','public.onexa_inventory_adjustment_proposals','UPDATE')
+ or has_table_privilege('authenticated','public.onexa_inventory_adjustment_proposals','DELETE') then
+ raise exception 'G65_PROPOSAL_DIRECT_WRITE_ALLOWED'; end if;
  begin
   perform public.onexa_preview_inventory_shortage_adjustment(count_review_id,to_char(now() at time zone 'UTC','YYYY-MM'),(now() at time zone 'UTC')::date,'G65-STOCK','wrong offset');
   raise exception 'G65_WRONG_ADJUSTMENT_ACCOUNT_ACCEPTED';
