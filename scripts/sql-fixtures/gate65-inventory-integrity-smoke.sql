@@ -353,6 +353,29 @@ begin
  then raise exception 'G65_LINKED_DRAFT_CANCEL_FAILED'; end if;
  raise exception 'G65_ROLLBACK_FIXTURE';
  exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ -- The new source type is recognized by the B4 catalog but cannot be
+ -- published using the generic B4 API, even with an approved source argument.
+ if not exists(select 1 from pg_constraint where conrelid='public.onexa_journal_headers'::regclass
+ and conname='onexa_journal_headers_source_document_type_check' and convalidated
+ and pg_get_constraintdef(oid,true) like '%inventory_adjustment%')
+ then raise exception 'G65_ADJUSTMENT_SOURCE_NOT_RESERVED'; end if;
+ begin
+ perform public.onexa_post_journal(e,'inventory_adjustment',adjustment_doc::text,1,'approved','{}'::jsonb,
+ current_day,current_period,'SAR','forbidden direct adjustment',
+ jsonb_build_array(jsonb_build_object('account_code','G65-COST','debit',10,'credit',0),
+ jsonb_build_object('account_code','G65-STOCK','debit',0,'credit',10)));
+ raise exception 'G65_GL_ONLY_ADJUSTMENT_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_ATOMIC_PUBLISHER_REQUIRED' then raise; end if; end;
+ begin
+ perform public.onexa_post_journal(e,'inventory_issue',adjustment_doc::text,1,'approved','{}'::jsonb,
+ current_day,current_period,'SAR','forbidden source alias',
+ jsonb_build_array(jsonb_build_object('account_code','G65-COST','debit',10,'credit',0),
+ jsonb_build_object('account_code','G65-STOCK','debit',0,'credit',10)));
+ raise exception 'G65_ADJUSTMENT_SOURCE_ALIAS_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_ATOMIC_PUBLISHER_REQUIRED' then raise; end if; end;
+ if (select count(*) from public.onexa_journal_headers)<>prior_journal_count
+ or exists(select 1 from public.onexa_posting_registry where tenant_id='tenant-smoke-A' and source_document_id=adjustment_doc::text)
+ then raise exception 'G65_GL_ONLY_ADJUSTMENT_PARTIAL_WRITE'; end if;
  -- Dedicated submission uses actual Gate63 and the immutable handoff.
  begin
  adjustment_instance:=public.onexa_submit_inventory_adjustment_draft(replacement_proposal_id);
