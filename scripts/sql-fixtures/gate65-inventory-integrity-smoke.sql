@@ -1,5 +1,17 @@
 -- Actual Gate65, strict B4 and Gate62/63; synthetic workspace parents and Gate64 trigger stub.
 begin;
+-- Disposable fault injection only: fail the final posted approval decision,
+-- after balance/movement/journal writes. This trigger is rolled back.
+create function pg_temp.fail_adjustment_post_decision() returns trigger language plpgsql as $fault$
+begin
+ if new.decision='posted' and current_setting('test.adjustment_fault',true)='on'
+ and exists(select 1 from public.onexa_inventory_adjustment_documents where document_id=new.document_id)
+ then raise exception 'G65_INJECTED_LATE_POST_FAILURE'; end if;
+ return new;
+end;
+$fault$;
+create trigger zz_test_fail_adjustment_post_decision before insert on public.onexa_approval_decisions
+for each row execute function pg_temp.fail_adjustment_post_decision();
 do $test$
 declare
  e constant uuid:='a0000000-0000-4000-8000-000000000001';
@@ -10,7 +22,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid; control_doc uuid; control_wf uuid; control_instance uuid; adjustment_instance uuid; review_step uuid; approve_step uuid; publish_contract jsonb;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid; control_doc uuid; control_wf uuid; control_instance uuid; adjustment_instance uuid; review_step uuid; approve_step uuid; publish_contract jsonb; posted_adjustment uuid;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -457,6 +469,49 @@ begin
  then raise exception 'G65_PUBLISH_CONTRACT_INVALID_OR_MUTATED_LEDGER'; end if;
  if has_function_privilege('authenticated','onexa_private.inventory_adjustment_publish_contract(uuid)','EXECUTE')
  then raise exception 'G65_PUBLISH_CONTRACT_EXPOSED'; end if;
+ if to_regprocedure('onexa_private.post_inventory_adjustment_atomic(uuid)') is not null then
+ if has_function_privilege('authenticated','onexa_private.post_inventory_adjustment_atomic(uuid)','EXECUTE')
+ then raise exception 'G65_PRIVATE_ATOMIC_PUBLISHER_EXPOSED'; end if;
+ -- Inject a failure at Gate64's last decision; verify every write rolls back.
+ perform set_config('test.adjustment_fault','on',true);
+ begin
+ perform onexa_private.post_inventory_adjustment_atomic(replacement_proposal_id);
+ raise exception 'G65_LATE_FAILURE_NOT_TRIGGERED';
+ exception when others then if sqlerrm<>'G65_INJECTED_LATE_POST_FAILURE' then raise; end if; end;
+ perform set_config('test.adjustment_fault','off',true);
+ if (select count(*) from public.onexa_journal_headers)<>prior_journal_count
+ or exists(select 1 from public.onexa_posting_registry where tenant_id='tenant-smoke-A' and source_document_id=adjustment_doc::text)
+ or exists(select 1 from public.onexa_inventory_movements where source_document_id=adjustment_doc)
+ or exists(select 1 from onexa_private.inventory_adjustment_post_receipts where proposal_id=replacement_proposal_id)
+ or exists(select 1 from onexa_private.adjustment_submission_permits where document_id=adjustment_doc)
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
+ or not exists(select 1 from public.onexa_business_documents where id=adjustment_doc and status='approved' and posted_journal_id is null)
+ or not exists(select 1 from public.onexa_approval_instances where id=adjustment_instance and status='awaiting_post')
+ or (select count(*) from public.onexa_approval_decisions where instance_id=adjustment_instance)<>2
+ then raise exception 'G65_ATOMIC_LATE_FAILURE_PARTIAL_WRITE'; end if;
+ begin
+ posted_adjustment:=onexa_private.post_inventory_adjustment_atomic(replacement_proposal_id);
+ if posted_adjustment is null or (select count(*) from public.onexa_journal_headers)<>prior_journal_count+1
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=5 and inventory_value=50)
+ or not exists(select 1 from public.onexa_inventory_movements where source_document_id=adjustment_doc and journal_id=posted_adjustment
+ and quantity_delta=-1 and value_delta=-10 and movement_type='adjustment_out')
+ or not exists(select 1 from onexa_private.inventory_adjustment_post_receipts where proposal_id=replacement_proposal_id and journal_id=posted_adjustment)
+ or not exists(select 1 from public.onexa_approval_instances where id=adjustment_instance and status='completed')
+ then raise exception 'G65_ATOMIC_POST_INVALID'; end if;
+ begin
+ perform onexa_private.post_inventory_adjustment_atomic(replacement_proposal_id);
+ raise exception 'G65_UNVERIFIED_POST_RETRY_ALLOWED';
+ exception when others then
+ if sqlerrm='G65_UNVERIFIED_POST_RETRY_ALLOWED' then raise; end if;
+ end;
+ perform set_config('test.user_id',reviewer::text,true);
+ begin
+ perform public.onexa_cancel_reviewed_inventory_adjustment(replacement_proposal_id,'cannot cancel posted adjustment');
+ raise exception 'G65_POSTED_ADJUSTMENT_CANCEL_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_POSTED_ADJUSTMENT_COMPENSATION_REQUIRED' then raise; end if; end;
+ raise exception 'G65_ROLLBACK_POST_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_POST_FIXTURE' then raise; end if; end;
+ end if;
  perform set_config('test.user_id',reviewer::text,true);
  perform public.onexa_cancel_reviewed_inventory_adjustment(replacement_proposal_id,'withdraw approved adjustment');
  if not exists(select 1 from public.onexa_approval_instances where id=adjustment_instance and status='cancelled')
