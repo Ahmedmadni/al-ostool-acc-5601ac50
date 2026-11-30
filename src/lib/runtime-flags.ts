@@ -158,3 +158,7 @@ export const ONEXA_INVENTORY_SHORTAGE_PREVIEW_ENABLED = ONEXA_INVENTORY_COUNT_RE
 // Independently reviewed excess valuation and unposted journal preview.
 export const ONEXA_INVENTORY_EXCESS_VALUATION_ENABLED = ONEXA_INVENTORY_COUNT_REVIEW_ENABLED &&
   import.meta.env.VITE_ENABLE_ONEXA_INVENTORY_EXCESS_VALUATION === "true";
+
+// Saved adjustment proposals and review only; never enables stock/GL posting.
+export const ONEXA_INVENTORY_ADJUSTMENT_PROPOSAL_ENABLED = ONEXA_INVENTORY_COUNT_REVIEW_ENABLED &&
+  import.meta.env.VITE_ENABLE_ONEXA_INVENTORY_ADJUSTMENT_PROPOSAL === "true";
