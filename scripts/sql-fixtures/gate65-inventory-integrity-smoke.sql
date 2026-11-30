@@ -377,6 +377,29 @@ begin
  perform public.onexa_approve_inventory_adjustment_step(replacement_proposal_id,approve_step,'out of order');
  raise exception 'G65_OUT_OF_ORDER_APPROVAL_ALLOWED';
  exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_STEP_CHANGED' then raise; end if; end;
+ -- A named assignment is not sufficient once a required role is revoked.
+ begin
+ delete from public.fixture_module_grants where tenant_id='tenant-smoke-A'
+ and user_id=auth.uid() and module_key='finance' and action='approve';
+ begin
+ perform public.onexa_approve_inventory_adjustment_step(replacement_proposal_id,review_step,'revoked permission');
+ raise exception 'G65_REVOKED_REVIEW_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_STEP_FORBIDDEN' then raise; end if; end;
+ if exists(select 1 from public.onexa_approval_decisions where instance_id=adjustment_instance)
+ or not exists(select 1 from public.onexa_approval_instances where id=adjustment_instance and current_step_id=review_step and status='active')
+ then raise exception 'G65_REVOKED_REVIEW_PARTIAL_WRITE'; end if;
+ raise exception 'G65_ROLLBACK_PERMISSION_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_PERMISSION_FIXTURE' then raise; end if; end;
+ begin
+ update public.onexa_approval_workflows set version=version+1 where id=wf_id;
+ begin
+ perform public.onexa_approve_inventory_adjustment_step(replacement_proposal_id,review_step,'changed workflow');
+ raise exception 'G65_CHANGED_APPROVAL_WORKFLOW_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_WORKFLOW_CHANGED' then raise; end if; end;
+ if exists(select 1 from public.onexa_approval_decisions where instance_id=adjustment_instance)
+ then raise exception 'G65_CHANGED_WORKFLOW_PARTIAL_DECISION'; end if;
+ raise exception 'G65_ROLLBACK_WORKFLOW_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_WORKFLOW_FIXTURE' then raise; end if; end;
  if public.onexa_approve_inventory_adjustment_step(replacement_proposal_id,review_step,'independent review') is distinct from 'submitted'
  then raise exception 'G65_DEDICATED_REVIEW_FAILED'; end if;
  begin

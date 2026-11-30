@@ -197,7 +197,7 @@ begin
  select status into strict _status from public.onexa_business_documents where id=_doc and tenant_id=new.tenant_id for update;
  if _status in ('submitted','approved') then
  select id into strict _instance from public.onexa_approval_instances where document_id=_doc and tenant_id=new.tenant_id
- and status=case when _status='submitted' then 'active' else 'awaiting_post' end for update;
+ and status=(case when _status='submitted' then 'active' else 'awaiting_post' end) for update;
  if exists(select 1 from public.onexa_approval_decisions where instance_id=_instance and decision<>'approved') then raise exception 'ONEXA_ADJUSTMENT_LINKED_DRAFT_CANCEL_FAILED'; end if;
  elsif _status is distinct from 'draft' then raise exception 'ONEXA_ADJUSTMENT_LINKED_DRAFT_CANCEL_FAILED'; end if;
  insert into onexa_private.adjustment_submission_permits values(_doc,new.tenant_id,auth.uid(),txid_current(),'cancel');
@@ -358,7 +358,7 @@ begin
  _step:=_steps->_n; _next:=_steps->(_n+1);
  if _actor is distinct from (_step->>'assignee_user_id')::uuid
  or _i.current_step_order is distinct from (_step->>'step_order')::integer
- or _step->>'action_key' is distinct from case when _n=0 then 'review' else 'approve' end
+ or _step->>'action_key' is distinct from (case when _n=0 then 'review' else 'approve' end)
  then raise exception 'ONEXA_ADJUSTMENT_STEP_FORBIDDEN'; end if;
  if (select count(*) from public.onexa_approval_decisions where instance_id=_i.id)<>_n
  or (_n=1 and not exists(select 1 from public.onexa_approval_decisions d where d.instance_id=_i.id and d.tenant_id=_tenant
@@ -370,9 +370,9 @@ begin
  delete from onexa_private.adjustment_submission_permits where document_id=_d.id and transaction_id=txid_current();
  perform set_config('onexa.transition_authorized',_old_setting,true);
  perform set_config('onexa.transition_reason',_old_reason,true);
- if _status is distinct from case when _n=0 then 'submitted' else 'approved' end
+ if _status is distinct from (case when _n=0 then 'submitted' else 'approved' end)
  or not exists(select 1 from public.onexa_approval_instances i where i.id=_i.id and i.tenant_id=_tenant
- and i.status=case when _n=0 then 'active' else 'awaiting_post' end and i.current_step_id=(_next->>'id')::uuid
+ and i.status=(case when _n=0 then 'active' else 'awaiting_post' end) and i.current_step_id=(_next->>'id')::uuid
  and i.current_step_order=(_next->>'step_order')::integer and i.workflow_snapshot=_h.workflow_snapshot)
  or (select count(*) from public.onexa_approval_decisions where instance_id=_i.id)<>_n+1
  or not exists(select 1 from public.onexa_approval_decisions d where d.instance_id=_i.id and d.tenant_id=_tenant
