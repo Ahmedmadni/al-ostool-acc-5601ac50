@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -278,6 +278,38 @@ begin
  if has_table_privilege('authenticated','public.onexa_inventory_adjustment_handoffs','INSERT')
  or has_table_privilege('authenticated','public.onexa_inventory_adjustment_handoffs','UPDATE')
  or has_table_privilege('authenticated','public.onexa_inventory_adjustment_handoffs','DELETE') then raise exception 'G65_HANDOFF_DIRECT_WRITE_ALLOWED'; end if;
+ adjustment_doc:=public.onexa_create_inventory_adjustment_draft(replacement_proposal_id);
+ if public.onexa_create_inventory_adjustment_draft(replacement_proposal_id) is distinct from adjustment_doc
+ or (select count(*) from public.onexa_business_documents)<>prior_doc_count+1
+ or not exists(select 1 from public.onexa_business_documents d join public.onexa_business_document_lines l on l.document_id=d.id
+ where d.id=adjustment_doc and d.document_type='inventory_adjustment' and d.status='draft' and d.gross_total=10
+ and l.quantity=1 and l.net_amount=10 and d.posted_journal_id is null)
+ or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
+ then raise exception 'G65_PROTECTED_DRAFT_INVALID'; end if;
+ begin
+ update public.onexa_business_documents set status='submitted' where id=adjustment_doc;
+ raise exception 'G65_DRAFT_GENERIC_SUBMISSION_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_DRAFT_IMMUTABLE' then raise; end if; end;
+ begin
+ update public.onexa_business_document_lines set quantity=2 where document_id=adjustment_doc;
+ raise exception 'G65_DRAFT_LINE_TAMPER_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_DRAFT_IMMUTABLE' then raise; end if; end;
+ begin
+ insert into public.onexa_business_documents(id,tenant_id,legal_entity_id,branch_id,module_key,document_type,status)
+ values(gen_random_uuid(),'tenant-smoke-A',e,b,'inventory','inventory_adjustment','draft');
+ raise exception 'G65_UNLINKED_DRAFT_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_HANDOFF_LINK_REQUIRED' then raise; end if; end;
+ begin
+ perform public.onexa_cancel_reviewed_inventory_adjustment(replacement_proposal_id,'withdraw protected draft');
+ if not exists(select 1 from public.onexa_business_documents d join public.onexa_inventory_adjustment_proposals p
+ on p.id=replacement_proposal_id where d.id=adjustment_doc and d.status='cancelled'
+ and d.cancelled_by=p.cancelled_by and d.cancelled_at=p.cancelled_at)
+ then raise exception 'G65_LINKED_DRAFT_CANCEL_FAILED'; end if;
+ raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ if has_table_privilege('authenticated','public.onexa_inventory_adjustment_documents','INSERT')
+ or has_table_privilege('authenticated','public.onexa_inventory_adjustment_documents','UPDATE')
+ or has_table_privilege('authenticated','public.onexa_inventory_adjustment_documents','DELETE') then raise exception 'G65_DRAFT_LINK_DIRECT_WRITE_ALLOWED'; end if;
  begin
  update public.onexa_inventory_balances set updated_at=observed_at+interval '1 second' where item_id=item;
  begin
