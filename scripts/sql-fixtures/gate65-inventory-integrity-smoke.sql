@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -173,6 +173,17 @@ begin
  or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
  or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
  then raise exception 'G65_PROPOSAL_REVIEW_INVALID_OR_MUTATED_LEDGER'; end if;
+ -- Simulation must reproduce the independently reviewed increase exactly.
+ simulation:=public.onexa_inventory_adjustment_posting_precheck(excess_proposal_id);
+ if simulation->>'source' is distinct from 'INVENTORY_ADJUSTMENT_POSTING_SIMULATION'
+ or simulation->>'posting_authorized' is distinct from 'false'
+ or simulation->>'posted' is distinct from 'false'
+ or simulation->>'actor_distinct_from_proposal_maker_and_reviewer' is distinct from 'false'
+ or jsonb_array_length(simulation->'blocking_requirements')<>5
+ or (simulation->>'quantity_delta')::numeric<>2 or (simulation->>'value_delta')::numeric<>24.6914
+ or (simulation->>'after_quantity')::numeric<>8 or (simulation->>'after_value')::numeric<>84.6914
+ or simulation->'journal_lines' is distinct from excess_preview->'lines'
+ then raise exception 'G65_EXCESS_SIMULATION_INVALID'; end if;
  -- Cancellation releases the scope but preserves immutable original review.
  perform set_config('test.user_id',reviewer::text,true);
  begin
@@ -212,6 +223,32 @@ begin
  if replacement_proposal_id is null or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
  or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
  then raise exception 'G65_CANCEL_RELEASE_OR_LEDGER_INTEGRITY_FAILED'; end if;
+ begin
+ perform public.onexa_inventory_adjustment_posting_precheck(excess_proposal_id);
+ raise exception 'G65_CANCELLED_PROPOSAL_SIMULATED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_ALREADY_CANCELLED' then raise; end if; end;
+ begin
+ perform public.onexa_inventory_adjustment_posting_precheck(replacement_proposal_id);
+ raise exception 'G65_UNREVIEWED_PROPOSAL_SIMULATED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_REVIEW_REQUIRED' then raise; end if; end;
+ perform set_config('test.user_id',reviewer::text,true);
+ perform public.onexa_decide_inventory_adjustment_proposal(replacement_proposal_id,'reviewed','replacement proposal reviewed');
+ simulation:=public.onexa_inventory_adjustment_posting_precheck(replacement_proposal_id);
+ if (simulation->>'quantity_delta')::numeric<>-1 or (simulation->>'value_delta')::numeric<>-10
+ or (simulation->>'after_quantity')::numeric<>5 or (simulation->>'after_value')::numeric<>50
+ or simulation->>'posting_authorized' is distinct from 'false'
+ or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
+ then raise exception 'G65_SHORTAGE_SIMULATION_INVALID_OR_MUTATED_LEDGER'; end if;
+ begin
+ update public.onexa_inventory_balances set updated_at=observed_at+interval '1 second' where item_id=item;
+ begin
+ perform public.onexa_inventory_adjustment_posting_precheck(replacement_proposal_id);
+ raise exception 'G65_STALE_PROPOSAL_SIMULATED';
+ exception when others then if sqlerrm<>'ONEXA_INVENTORY_COUNT_STALE_SNAPSHOT' then raise; end if; end;
+ raise exception 'G65_ROLLBACK_FIXTURE';
+ exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
+ perform set_config('test.user_id',maker::text,true);
  if has_table_privilege('authenticated','public.onexa_inventory_adjustment_proposals','INSERT')
  or has_table_privilege('authenticated','public.onexa_inventory_adjustment_proposals','UPDATE')
  or has_table_privilege('authenticated','public.onexa_inventory_adjustment_proposals','DELETE') then
