@@ -50,11 +50,30 @@ begin
  or exists(select 1 from public.onexa_inventory_balances where item_id=item)
  or exists(select 1 from public.onexa_inventory_movements where source_document_id=doc)
  or exists(select 1 from public.onexa_inventory_posting_runs where document_id=doc)
+ or exists(select 1 from public.onexa_posting_registry where tenant_id='tenant-smoke-A' and source_document_type='inventory_receipt' and source_document_id=doc::text)
+ or not exists(select 1 from public.onexa_business_documents where id=doc and status='approved' and posted_journal_id is null)
  or exists(select 1 from public.onexa_approval_decisions where instance_id=instance and decision='posted')
  or not exists(select 1 from public.onexa_approval_instances where id=instance and status='awaiting_post')
  then raise exception 'G6465_REJECTED_POST_PARTIAL_WRITE'; end if;
  perform set_config('test.user_id',poster::text,true);
  if public.onexa_can_post_business_document(doc) is distinct from true then raise exception 'G6465_ASSIGNED_POSTER_NOT_READY'; end if;
+ -- Assignment is insufficient if the actor's posting privilege is withdrawn.
+ begin
+ delete from public.fixture_module_grants where tenant_id='tenant-smoke-A' and user_id=poster and module_key='inventory' and action='post';
+ if public.onexa_can_post_business_document(doc) is distinct from false then raise exception 'G6465_REVOKED_POSTER_READY'; end if;
+ begin
+ perform public.onexa_post_inventory_document(doc,'2026-11');
+ raise exception 'G6465_REVOKED_POSTER_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_INVENTORY_POST_NOT_AUTHORIZED' then raise; end if; end;
+ if (select count(*) from public.onexa_journal_headers)<>journals_before
+ or exists(select 1 from public.onexa_inventory_balances where item_id=item)
+ or exists(select 1 from public.onexa_inventory_movements where source_document_id=doc)
+ or exists(select 1 from public.onexa_posting_registry where tenant_id='tenant-smoke-A' and source_document_id=doc::text)
+ or not exists(select 1 from public.onexa_approval_instances where id=instance and status='awaiting_post')
+ then raise exception 'G6465_REVOKED_POSTER_PARTIAL_WRITE'; end if;
+ raise exception 'G6465_ROLLBACK_PERMISSION_FIXTURE';
+ exception when others then if sqlerrm<>'G6465_ROLLBACK_PERMISSION_FIXTURE' then raise; end if; end;
+ if public.onexa_can_post_business_document(doc) is distinct from true then raise exception 'G6465_RESTORED_POSTER_NOT_READY'; end if;
  begin
  update public.onexa_business_documents set status='posted',posted_by=poster,posted_journal_id=gen_random_uuid() where id=doc;
  raise exception 'G6465_FAKE_RECEIPT_ACCEPTED';
@@ -65,10 +84,16 @@ begin
  or not exists(select 1 from public.onexa_approval_instances where id=instance and status='completed')
  or (select count(*) from public.onexa_approval_decisions where instance_id=instance and decision='posted' and actor_user_id=poster and reason='journal:'||j::text)<>1
  or (select count(*) from public.onexa_journal_headers)<>journals_before+1
+ or not exists(select 1 from public.onexa_posting_registry where tenant_id='tenant-smoke-A' and legal_entity_id=e
+ and source_document_type='inventory_receipt' and source_document_id=doc::text and source_revision=1 and journal_id=j
+ and idempotency_key=concat_ws(':','onexa-posting-v1','tenant-smoke-A',e::text,'inventory_receipt',doc::text,'1'))
+ or not exists(select 1 from public.onexa_business_documents where id=doc and status='posted' and posted_journal_id=j and posted_by=poster)
  then raise exception 'G6465_POST_AND_APPROVAL_NOT_ATOMIC'; end if;
  if public.onexa_post_inventory_document(doc,'2026-11') is distinct from j
  or (select count(*) from public.onexa_approval_decisions where instance_id=instance and decision='posted')<>1
  or (select count(*) from public.onexa_inventory_movements where source_document_id=doc)<>1
+ or (select count(*) from public.onexa_posting_registry where tenant_id='tenant-smoke-A' and source_document_type='inventory_receipt' and source_document_id=doc::text)<>1
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=10 and inventory_value=100)
  then raise exception 'G6465_REPLAY_DUPLICATED'; end if;
 end;
 $test$;
