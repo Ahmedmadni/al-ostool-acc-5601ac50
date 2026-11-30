@@ -319,11 +319,15 @@ begin
  if public.onexa_transition_business_document(control_doc,'approved','review') is distinct from 'submitted'
  then raise exception 'G65_GATE63_CONTROL_REVIEW_FAILED'; end if;
  perform set_config('test.user_id','a0000000-0000-4000-8000-000000000014',true);
+ -- Keep volatile transition execution separate from subsequent evidence reads:
+ -- SQL subqueries inside the same expression may use the earlier snapshot.
  if public.onexa_transition_business_document(control_doc,'approved','approve') is distinct from 'approved'
- or not exists(select 1 from public.onexa_approval_instances i join public.onexa_approval_workflow_steps s on s.id=i.current_step_id
+ then raise exception 'G65_GATE63_CONTROL_APPROVAL_STATUS_FAILED'; end if;
+ if not exists(select 1 from public.onexa_approval_instances i join public.onexa_approval_workflow_steps s on s.id=i.current_step_id
  where i.id=control_instance and i.status='awaiting_post' and s.action_key='post')
- or (select count(*) from public.onexa_approval_decisions where instance_id=control_instance and decision='approved')<>2
- then raise exception 'G65_GATE63_CONTROL_APPROVAL_FAILED'; end if;
+ then raise exception 'G65_GATE63_CONTROL_POST_STEP_FAILED'; end if;
+ if (select count(*) from public.onexa_approval_decisions where instance_id=control_instance and decision='approved')<>2
+ then raise exception 'G65_GATE63_CONTROL_DECISION_COUNT_FAILED'; end if;
  raise exception 'G65_ROLLBACK_FIXTURE';
  exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
  perform set_config('test.user_id',reviewer::text,true);
