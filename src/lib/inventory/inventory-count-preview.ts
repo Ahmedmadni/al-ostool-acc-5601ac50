@@ -106,7 +106,7 @@ export function validateExcessDraft(raw:unknown,review:CountReview,valuation:Exc
 }
 
 export type AdjustmentPreview=ShortageDraft|ExcessDraft;
-export type AdjustmentProposal=CountScope & {id:string;review_id:string;tenant_id:string;kind:"shortage"|"excess";period_code:string;accounting_date:string;offset_account_code:string;reason:string;evidence:AdjustmentPreview;submitted_by:string;submitted_at:string;status:"submitted"|"reviewed"|"rejected";reviewed_by:string|null;reviewed_at:string|null;review_note:string|null};
+export type AdjustmentProposal=CountScope & {id:string;review_id:string;tenant_id:string;kind:"shortage"|"excess";period_code:string;accounting_date:string;offset_account_code:string;reason:string;evidence:AdjustmentPreview;submitted_by:string;submitted_at:string;status:"submitted"|"reviewed"|"rejected";reviewed_by:string|null;reviewed_at:string|null;review_note:string|null;cancelled_by?:string|null;cancelled_at?:string|null;cancellation_reason?:string|null};
 export function validateAdjustmentProposal(raw:unknown,review:CountReview,valuation:ExcessValuation|null):AdjustmentProposal{
  const r=object(raw);
  for(const k of ["legal_entity_id","branch_id","warehouse_id","item_id","currency"] as const)if(r[k]!==review[k])return invalid();
@@ -120,6 +120,14 @@ export function validateAdjustmentProposal(raw:unknown,review:CountReview,valuat
  if(typeof r.reviewed_by!=="string"||!r.reviewed_by||r.reviewed_by===r.submitted_by||!sameTime(r.reviewed_at,r.reviewed_at)||
  Date.parse(r.reviewed_at as string)<Date.parse(r.submitted_at as string)||typeof r.review_note!=="string"||!r.review_note.trim())return invalid();
  }else return invalid();
+ // Backward-compatible read of the pre-release schema. Partial cancellation
+ // metadata is never accepted.
+ const cancellation=[r.cancelled_by,r.cancelled_at,r.cancellation_reason];
+ if(!cancellation.every(v=>v===null||v===undefined)){
+ if(r.status!=="reviewed"||typeof r.cancelled_by!=="string"||!r.cancelled_by||r.cancelled_by===r.submitted_by
+ ||!sameTime(r.cancelled_at,r.cancelled_at)||Date.parse(r.cancelled_at as string)<Date.parse(r.reviewed_at as string)
+ ||typeof r.cancellation_reason!=="string"||!r.cancellation_reason.trim())return invalid();
+ }
  const input={period:r.period_code,date:r.accounting_date,reason:r.reason};
  if(r.kind==="shortage")validateShortageDraft(r.evidence,review,{...input,expense:r.offset_account_code});
  else if(r.kind==="excess"&&valuation)validateExcessDraft(r.evidence,review,valuation,{...input,offset:r.offset_account_code});
