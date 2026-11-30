@@ -174,3 +174,10 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate36_procurement_inventory_posting.sql
       - name: Verify purchase receipt, sales COGS, exact GL and stock reversal hold
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate35-gate36-invoice-integrity-smoke.sql
+
+      - name: Prepare two missing publisher signatures (fail-closed test doubles only)
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate64-gate65-bridge-parents-ONLY.sql
+      - name: Install actual Gate64 approval posting bridge after actual Gate62 and Gate63
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate64_approval_posting_bridge.sql
+      - name: Verify real governed inventory receipt and rollback of denied posting
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate64-gate65-governed-receipt-smoke.sql
