@@ -185,3 +185,8 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/gate64_approval_posting_bridge.sql
       - name: Verify real governed inventory receipt and rollback of denied posting
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate64-gate65-governed-receipt-smoke.sql
+
+      - name: Compile private atomic adjustment publisher (no user grant)
+        run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_adjustment_atomic_publisher_REVIEW_ONLY.sql
+      - name: Verify atomic adjustment with actual Gate64 and injected late failure
+        run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate65-inventory-integrity-smoke.sql
