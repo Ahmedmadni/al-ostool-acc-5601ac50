@@ -482,7 +482,7 @@ begin
  if (select count(*) from public.onexa_journal_headers)<>prior_journal_count
  or exists(select 1 from public.onexa_posting_registry where tenant_id='tenant-smoke-A' and source_document_id=adjustment_doc::text)
  or exists(select 1 from public.onexa_inventory_movements where source_document_id=adjustment_doc)
- or exists(select 1 from onexa_private.inventory_adjustment_post_receipts where proposal_id=replacement_proposal_id)
+ or exists(select 1 from onexa_private.inventory_adjustment_post_receipts receipt where receipt.proposal_id=replacement_proposal_id)
  or exists(select 1 from onexa_private.adjustment_submission_permits where document_id=adjustment_doc)
  or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
  or not exists(select 1 from public.onexa_business_documents where id=adjustment_doc and status='approved' and posted_journal_id is null)
@@ -495,7 +495,7 @@ begin
  or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=5 and inventory_value=50)
  or not exists(select 1 from public.onexa_inventory_movements where source_document_id=adjustment_doc and journal_id=posted_adjustment
  and quantity_delta=-1 and value_delta=-10 and movement_type='adjustment_out')
- or not exists(select 1 from onexa_private.inventory_adjustment_post_receipts where proposal_id=replacement_proposal_id and journal_id=posted_adjustment)
+ or not exists(select 1 from onexa_private.inventory_adjustment_post_receipts receipt where receipt.proposal_id=replacement_proposal_id and journal_id=posted_adjustment)
  or not exists(select 1 from public.onexa_approval_instances where id=adjustment_instance and status='completed')
  then raise exception 'G65_ATOMIC_POST_INVALID'; end if;
  begin
