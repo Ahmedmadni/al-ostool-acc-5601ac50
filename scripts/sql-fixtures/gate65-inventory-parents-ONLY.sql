@@ -105,3 +105,7 @@ create table public.onexa_approval_workflow_steps(
 insert into public.fixture_module_grants
 select m.tenant_id,m.user_id,p.module,p.action from public.onexa_workspace_memberships m
 cross join(values('inventory','approve'),('finance','post')) p(module,action) on conflict do nothing;
+
+-- Additional Gate34 draft columns, synthetic parent only.
+alter table public.onexa_business_documents add column if not exists cancelled_by uuid,add column if not exists cancelled_at timestamptz;
+alter table public.onexa_business_document_lines add column if not exists description text not null default 'fixture';
