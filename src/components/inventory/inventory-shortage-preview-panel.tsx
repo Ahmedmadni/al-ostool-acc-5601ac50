@@ -1,4 +1,6 @@
 import {useState} from "react";
+import {ONEXA_INVENTORY_ADJUSTMENT_PROPOSAL_ENABLED} from "@/lib/runtime-flags";
+import {InventoryAdjustmentProposalPanel} from "@/components/inventory/inventory-adjustment-proposal-panel";
 import {useQuery,useMutation} from "@tanstack/react-query";
 import {supabase} from "@/integrations/supabase/client";
 import {Button} from "@/components/ui/button";
@@ -54,6 +56,7 @@ export function InventoryShortagePreviewPanel({review,principal,onClose}:{review
   {preview.isError&&<p role="alert" className="text-destructive text-sm">تعذرت المعاينة؛ تحقق من المحضر والرصيد والفترة والحساب والصلاحيات.</p>}
   {output&&<div className="overflow-x-auto space-y-2"><p className="text-sm">كمية العجز: {output.shortage_quantity} — القيمة التقديرية: {output.estimated_amount} {output.currency}</p>
    <table className="w-full text-sm"><thead><tr className="border-b"><th className="text-right p-2">الحساب</th><th className="p-2">مدين</th><th className="p-2">دائن</th></tr></thead><tbody>{output.lines.map(l=><tr className="border-b" key={l.account_code}><td className="p-2">{l.account_code}</td><td className="p-2 text-center">{l.debit}</td><td className="p-2 text-center">{l.credit}</td></tr>)}</tbody></table>
-   <p className="text-xs text-muted-foreground">الحسابات تحتاج تأكيد المالية. النتيجة غير محفوظة وغير معتمدة للترحيل.</p></div>}
+   <p className="text-xs text-muted-foreground">الحسابات تحتاج تأكيد المالية. المعاينة لا تُجيز الترحيل.</p>
+   {ONEXA_INVENTORY_ADJUSTMENT_PROPOSAL_ENABLED&&<InventoryAdjustmentProposalPanel review={review} preview={output}/>}</div>}
  </section>;
 }

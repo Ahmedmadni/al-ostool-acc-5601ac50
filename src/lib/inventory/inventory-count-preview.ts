@@ -104,3 +104,30 @@ export function validateExcessDraft(raw:unknown,review:CountReview,valuation:Exc
  if(typeof d.account_code!=="string"||!d.account_code.trim()||c.account_code!==input.offset.trim()||d.account_code===c.account_code||units(d.debit,4)!==amount||units(d.credit,4)!==0n||units(c.debit,4)!==0n||units(c.credit,4)!==amount)return invalid();
  return r as unknown as ExcessDraft;
 }
+
+export type AdjustmentPreview=ShortageDraft|ExcessDraft;
+export type AdjustmentProposal=CountScope & {id:string;review_id:string;tenant_id:string;kind:"shortage"|"excess";period_code:string;accounting_date:string;offset_account_code:string;reason:string;evidence:AdjustmentPreview;submitted_by:string;submitted_at:string;status:"submitted"|"reviewed"|"rejected";reviewed_by:string|null;reviewed_at:string|null;review_note:string|null};
+export function validateAdjustmentProposal(raw:unknown,review:CountReview,valuation:ExcessValuation|null):AdjustmentProposal{
+ const r=object(raw);
+ for(const k of ["legal_entity_id","branch_id","warehouse_id","item_id","currency"] as const)if(r[k]!==review[k])return invalid();
+ if(review.status!=="reviewed"||r.review_id!==review.id||r.tenant_id!==review.tenant_id||r.kind!==review.evidence.difference_kind||
+ typeof r.id!=="string"||!r.id||typeof r.submitted_by!=="string"||!r.submitted_by||!sameTime(r.submitted_at,r.submitted_at)||
+ typeof r.period_code!=="string"||!/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(r.period_code)||
+ typeof r.accounting_date!=="string"||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(r.accounting_date)||
+ typeof r.offset_account_code!=="string"||!r.offset_account_code.trim()||typeof r.reason!=="string"||!r.reason.trim())return invalid();
+ if(r.status==="submitted"){if(r.reviewed_by!==null||r.reviewed_at!==null||r.review_note!==null)return invalid();}
+ else if(r.status==="reviewed"||r.status==="rejected"){
+ if(typeof r.reviewed_by!=="string"||!r.reviewed_by||r.reviewed_by===r.submitted_by||!sameTime(r.reviewed_at,r.reviewed_at)||
+ Date.parse(r.reviewed_at as string)<Date.parse(r.submitted_at as string)||typeof r.review_note!=="string"||!r.review_note.trim())return invalid();
+ }else return invalid();
+ const input={period:r.period_code,date:r.accounting_date,reason:r.reason};
+ if(r.kind==="shortage")validateShortageDraft(r.evidence,review,{...input,expense:r.offset_account_code});
+ else if(r.kind==="excess"&&valuation)validateExcessDraft(r.evidence,review,valuation,{...input,offset:r.offset_account_code});
+ else return invalid();
+ return r as unknown as AdjustmentProposal;
+}
+export function adjustmentProposalArgs(preview:AdjustmentPreview){
+ return {_review_id:preview.review_id,_period:preview.period_code,_date:preview.accounting_date,
+ _offset:preview.lines[preview.source==="INVENTORY_SHORTAGE_JOURNAL_PREVIEW"?0:1].account_code,
+ _reason:preview.reason,_confirmed_preview:preview};
+}

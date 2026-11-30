@@ -1,4 +1,6 @@
 import {useState} from "react";
+import {ONEXA_INVENTORY_ADJUSTMENT_PROPOSAL_ENABLED} from "@/lib/runtime-flags";
+import {InventoryAdjustmentProposalPanel} from "@/components/inventory/inventory-adjustment-proposal-panel";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {supabase} from "@/integrations/supabase/client";
 import {Button} from "@/components/ui/button";
@@ -63,6 +65,7 @@ function Journal({review,valuation}:{review:CountReview;valuation:ExcessValuatio
  <Button disabled={busy||!confirmed||!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)||!date||!offset.trim()||!reason.trim()} onClick={()=>preview.mutate()}>معاينة القيد</Button>
  {preview.isError&&<p role="alert" className="text-destructive">تعذر التحقق من القيد أو التقييم أو الفترة أو الحساب.</p>}
  {output&&!busy&&!preview.isError&&<div className="space-y-2"><p>القيمة: {output.amount} {output.currency} — تصنيف المقابل: {output.offset_category}</p><table className="w-full text-sm"><thead><tr><th>الحساب</th><th>مدين</th><th>دائن</th></tr></thead><tbody>{output.lines.map(l=><tr key={l.account_code}><td>{l.account_code}</td><td>{l.debit}</td><td>{l.credit}</td></tr>)}</tbody></table>
- <Button variant="outline" onClick={()=>exportToExcel(output.lines.map(l=>({المحضر:output.reference,مرجع_التقييم:output.valuation_reference,الكيان:output.legal_entity_id,الفرع:output.branch_id,المستودع:output.warehouse_id,الصنف:output.item_id,التاريخ:output.accounting_date,الفترة:output.period_code,العملة:output.currency,الحساب:l.account_code,مدين:l.debit,دائن:l.credit,السبب:output.reason,الحالة:"معاينة غير مرحّلة"})),"inventory-excess-preview")}>تصدير المعاينة</Button></div>}
+ <Button variant="outline" onClick={()=>exportToExcel(output.lines.map(l=>({المحضر:output.reference,مرجع_التقييم:output.valuation_reference,الكيان:output.legal_entity_id,الفرع:output.branch_id,المستودع:output.warehouse_id,الصنف:output.item_id,التاريخ:output.accounting_date,الفترة:output.period_code,العملة:output.currency,الحساب:l.account_code,مدين:l.debit,دائن:l.credit,السبب:output.reason,الحالة:"معاينة غير مرحّلة"})),"inventory-excess-preview")}>تصدير المعاينة</Button>
+ {ONEXA_INVENTORY_ADJUSTMENT_PROPOSAL_ENABLED&&<InventoryAdjustmentProposalPanel review={review} preview={output}/>}</div>}
  </div>;
 }

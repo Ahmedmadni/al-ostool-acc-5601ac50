@@ -42,3 +42,12 @@ assert.equal(validateExcessDraft(ed,excess,val,ein),ed);
 assert.throws(()=>validateExcessDraft({...ed,posted:true},excess,val,ein));
 assert.throws(()=>validateExcessDraft({...ed,lines:[ed.lines[0],{...ed.lines[1],credit:"24.6913"}]},excess,val,ein));
 assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_EXCESS_VALUATION=""'));
+
+const {validateAdjustmentProposal,adjustmentProposalArgs}=await import("data:text/javascript;base64,"+Buffer.from(out).toString("base64"));
+const proposal={...scope,id:"proposal",review_id:reviewed.id,tenant_id:reviewed.tenant_id,kind:"shortage",period_code:input.period,accounting_date:input.date,offset_account_code:input.expense,reason:input.reason,evidence:draft,submitted_by:"maker",submitted_at:at,status:"submitted",reviewed_by:null,reviewed_at:null,review_note:null};
+assert.equal(validateAdjustmentProposal(proposal,reviewed,null),proposal);
+assert.equal(adjustmentProposalArgs(draft)._offset,"EXP");
+assert.equal(adjustmentProposalArgs(ed)._offset,"LIAB");
+for(const bad of [{...proposal,tenant_id:"foreign"},{...proposal,evidence:{...draft,posted:true}},{...proposal,offset_account_code:"wrong"},{...proposal,status:"reviewed",reviewed_by:"maker",reviewed_at:at,review_note:"self"}])assert.throws(()=>validateAdjustmentProposal(bad,reviewed,null));
+assert.equal(validateAdjustmentProposal({...proposal,kind:"excess",evidence:ed,period_code:ein.period,accounting_date:ein.date,offset_account_code:ein.offset,reason:ein.reason},excess,val).kind,"excess");
+assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_ADJUSTMENT_PROPOSAL=""'));
