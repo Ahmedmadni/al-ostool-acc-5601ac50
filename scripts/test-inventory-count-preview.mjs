@@ -51,3 +51,7 @@ assert.equal(adjustmentProposalArgs(ed)._offset,"LIAB");
 for(const bad of [{...proposal,tenant_id:"foreign"},{...proposal,evidence:{...draft,posted:true}},{...proposal,offset_account_code:"wrong"},{...proposal,status:"reviewed",reviewed_by:"maker",reviewed_at:at,review_note:"self"}])assert.throws(()=>validateAdjustmentProposal(bad,reviewed,null));
 assert.equal(validateAdjustmentProposal({...proposal,kind:"excess",evidence:ed,period_code:ein.period,accounting_date:ein.date,offset_account_code:ein.offset,reason:ein.reason},excess,val).kind,"excess");
 assert.ok(readFileSync(".env.example","utf8").includes('VITE_ENABLE_ONEXA_INVENTORY_ADJUSTMENT_PROPOSAL=""'));
+
+const released={...proposal,status:"reviewed",reviewed_by:"reviewer",reviewed_at:at,review_note:"checked",cancelled_by:"reviewer",cancelled_at:at,cancellation_reason:"superseded"};
+assert.equal(validateAdjustmentProposal(released,reviewed,null),released);
+for(const bad of [{...released,cancelled_by:"maker"},{...released,cancellation_reason:null},{...released,cancelled_at:"2026-11-28T10:00:00Z"},{...released,status:"submitted",reviewed_by:null,reviewed_at:null,review_note:null}])assert.throws(()=>validateAdjustmentProposal(bad,reviewed,null));

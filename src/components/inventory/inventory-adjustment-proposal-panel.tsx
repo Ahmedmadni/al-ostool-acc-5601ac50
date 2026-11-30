@@ -32,6 +32,7 @@ function Proposal({review,preview,principal,userId}:{review:CountReview;preview:
  }});
  const [confirmedKey,setConfirmedKey]=useState(""),[note,setNote]=useState(""),[decision,setDecision]=useState<"reviewed"|"rejected">("reviewed");
  const [sentId,setSentId]=useState("");
+ const [cancelReason,setCancelReason]=useState("");
  const previewKey=preview?JSON.stringify(preview):"";
  const submit=useMutation({mutationFn:async(p:AdjustmentPreview)=>{
  const {data,error}=await db.rpc("onexa_submit_inventory_adjustment_proposal",adjustmentProposalArgs(p));if(error)throw error;
@@ -40,9 +41,13 @@ function Proposal({review,preview,principal,userId}:{review:CountReview;preview:
  const decide=useMutation({mutationFn:async(args:{id:string;decision:"reviewed"|"rejected";note:string})=>{
  const {data,error}=await db.rpc("onexa_decide_inventory_adjustment_proposal",{_id:args.id,_decision:args.decision,_note:args.note});if(error)throw error;if(data!==args.id)throw Error("Invalid receipt");
  },onSuccess:async()=>{setNote("");await cache.invalidateQueries({queryKey:key});}});
+ const cancel=useMutation({mutationFn:async(args:{id:string;reason:string})=>{
+ const {data,error}=await db.rpc("onexa_cancel_reviewed_inventory_adjustment",{_id:args.id,_reason:args.reason});if(error)throw error;if(data!==args.id)throw Error("Invalid receipt");
+ },onSuccess:async()=>{setCancelReason("");await cache.invalidateQueries({queryKey:key});}});
  const ready=allowed&&row.isSuccess&&!row.isFetching&&!row.isError;
  const proposal=ready?row.data:null;
- const busy=submit.isPending||decide.isPending;
+ const busy=submit.isPending||decide.isPending||cancel.isPending;
+ const canCancel=!!proposal&&proposal.status==="reviewed"&&!proposal.cancelled_at&&Object.prototype.hasOwnProperty.call(proposal,"cancelled_at")&&proposal.submitted_by!==userId&&rights.data?.decide===true;
  const canSubmit=ready&&!proposal&&!sentId&&rights.data?.draft===true&&!!preview&&preview.review_id===review.id;
  const canDecide=!!proposal&&proposal.status==="submitted"&&proposal.submitted_by!==userId&&rights.data?.decide===true;
  return <section className="border rounded-md p-3 space-y-3">
@@ -51,22 +56,24 @@ function Proposal({review,preview,principal,userId}:{review:CountReview;preview:
  {(rights.isFetching||row.isFetching)&&<p role="status">جارٍ التحقق من المقترح والصلاحيات…</p>}
  {(rights.isError||row.isError)&&<p role="alert" className="text-destructive">تعذر التحقق من المقترح أو صلاحياته.</p>}
  {rights.isSuccess&&!rights.isFetching&&!allowed&&<p>عرض التسوية غير متاح لصلاحياتك.</p>}
- {allowed&&<Button variant="outline" size="sm" disabled={busy||row.isFetching} onClick={()=>{setConfirmedKey("");setNote("");submit.reset();decide.reset();void row.refetch();}}>تحديث المقترح</Button>}
+ {allowed&&<Button variant="outline" size="sm" disabled={busy||row.isFetching} onClick={()=>{setConfirmedKey("");setNote("");setCancelReason("");submit.reset();decide.reset();cancel.reset();void row.refetch();}}>تحديث المقترح</Button>}
  {ready&&!proposal&&!preview&&<p>لا يوجد مقترح ظاهر لهذا المحضر. أنشئه من معاينة القيد بعد التحقق من الرصيد.</p>}
  {canSubmit&&preview&&<div className="space-y-2">
  <label className="flex gap-2 text-sm"><input type="checkbox" checked={!!previewKey&&confirmedKey===previewKey} disabled={busy} onChange={e=>setConfirmedKey(e.target.checked?previewKey:"")}/>أؤكد إرسال هذا القيد المحدد للمراجعة المستقلة دون ترحيل.</label>
  <Button disabled={busy||!previewKey||confirmedKey!==previewKey} onClick={()=>submit.mutate(preview)}>حفظ وإرسال المقترح</Button></div>}
  {sentId&&allowed&&<p role="status" className="break-all text-xs">أُعيد معرف المقترح: {sentId}. تحقق من السجل قبل أي إجراء آخر.</p>}
  {proposal&&<div className="space-y-2 text-sm">
- <p><b>{statusLabel[proposal.status]}</b> — {proposal.kind==="shortage"?"عجز":"زيادة"}</p>
+ <p><b>{proposal.cancelled_at?"ملغى بعد المراجعة":statusLabel[proposal.status]}</b> — {proposal.kind==="shortage"?"عجز":"زيادة"}</p>
  <p>الفترة: {proposal.period_code} — التاريخ: {proposal.accounting_date} — العملة: {proposal.currency}</p>
  <p>السبب: {proposal.reason}</p>
  <table className="w-full"><thead><tr><th>الحساب</th><th>مدين</th><th>دائن</th></tr></thead><tbody>{proposal.evidence.lines.map(l=><tr className="border-t" key={l.account_code}><td>{l.account_code}</td><td>{l.debit}</td><td>{l.credit}</td></tr>)}</tbody></table>
  <p className="break-all text-xs">المعد: {proposal.submitted_by} — {new Date(proposal.submitted_at).toLocaleString("ar-SA")}</p>
  {proposal.reviewed_by&&<p className="break-all text-xs">المراجع: {proposal.reviewed_by} — {new Date(proposal.reviewed_at!).toLocaleString("ar-SA")} — {proposal.review_note}</p>}
- {proposal.status==="reviewed"&&<p>حجز النطاق مستمر حتى توفير مسار إلغاء أو ترحيل محكوم.</p>}
+ {proposal.status==="reviewed"&&!proposal.cancelled_at&&<p>حجز النطاق مستمر حتى إلغاء موثق أو ترحيل محكوم.</p>}
+ {proposal.cancelled_at&&<p className="break-all">أُلغي بواسطة: {proposal.cancelled_by} — {new Date(proposal.cancelled_at).toLocaleString("ar-SA")} — {proposal.cancellation_reason}. أُتيح النطاق لمحضر جديد، وسجل المراجعة محفوظ.</p>}
+ {canCancel&&<div className="border-t pt-2 space-y-2"><label>سبب إلغاء المقترح غير المرحّل<Input maxLength={1000} value={cancelReason} disabled={busy} onChange={e=>setCancelReason(e.target.value)}/></label><Button variant="outline" disabled={busy||!cancelReason.trim()} onClick={()=>cancel.mutate({id:proposal.id,reason:cancelReason.trim()})}>إلغاء المقترح وتحرير النطاق</Button></div>}
  {proposal.status==="rejected"&&<p>لإعادة التقديم يلزم محضر جديد؛ السجل الحالي محفوظ.</p>}
- <Button variant="outline" size="sm" disabled={busy} onClick={()=>exportToExcel(proposal.evidence.lines.map(l=>({المقترح:proposal.id,المحضر:review.reference,الكيان:proposal.legal_entity_id,الفرع:proposal.branch_id,المستودع:proposal.warehouse_id,الصنف:proposal.item_id,الفترة:proposal.period_code,التاريخ:proposal.accounting_date,العملة:proposal.currency,الحساب:l.account_code,مدين:l.debit,دائن:l.credit,السبب:proposal.reason,الحالة:statusLabel[proposal.status],المعد:proposal.submitted_by,المراجع:proposal.reviewed_by,الملاحظة:proposal.review_note,الترحيل:"غير مصرح"})),"inventory-adjustment-proposal")}>تصدير المقترح المحفوظ</Button>
+ <Button variant="outline" size="sm" disabled={busy} onClick={()=>exportToExcel(proposal.evidence.lines.map(l=>({المقترح:proposal.id,المحضر:review.reference,الكيان:proposal.legal_entity_id,الفرع:proposal.branch_id,المستودع:proposal.warehouse_id,الصنف:proposal.item_id,الفترة:proposal.period_code,التاريخ:proposal.accounting_date,العملة:proposal.currency,الحساب:l.account_code,مدين:l.debit,دائن:l.credit,السبب:proposal.reason,الحالة:proposal.cancelled_at?"ملغى بعد المراجعة":statusLabel[proposal.status],ملغي_بواسطة:proposal.cancelled_by??"",وقت_الإلغاء:proposal.cancelled_at??"",سبب_الإلغاء:proposal.cancellation_reason??"",المعد:proposal.submitted_by,المراجع:proposal.reviewed_by,الملاحظة:proposal.review_note,الترحيل:"غير مصرح"})),"inventory-adjustment-proposal")}>تصدير المقترح المحفوظ</Button>
  </div>}
  {canDecide&&proposal&&<div className="space-y-2 border-t pt-2">
  <label className="block">القرار<select className="block w-full border rounded p-2 bg-background" value={decision} disabled={busy} onChange={e=>setDecision(e.target.value==="rejected"?"rejected":"reviewed")}><option value="reviewed">تمت المراجعة دون ترحيل</option><option value="rejected">رفض المقترح</option></select></label>
@@ -74,6 +81,6 @@ function Proposal({review,preview,principal,userId}:{review:CountReview;preview:
  <label>ملاحظات القرار<Input maxLength={1000} value={note} disabled={busy} onChange={e=>setNote(e.target.value)}/></label>
  <Button disabled={busy||!note.trim()||(decision==="reviewed"&&rights.data?.draft!==true)} onClick={()=>decide.mutate({id:proposal.id,decision,note:note.trim()})}>تسجيل القرار النهائي</Button>
  </div>}
- {(submit.isError||decide.isError)&&<p role="alert" className="text-destructive">تعذرت العملية. قد يتغير الرصيد أو الفترة أو الحساب، أو يوجد مقترح آخر يحجز النطاق، أو لا توجد صلاحية. حدّث السجل قبل إعادة المحاولة.</p>}
+ {(submit.isError||decide.isError||cancel.isError)&&<p role="alert" className="text-destructive">تعذرت العملية. قد يتغير الرصيد أو الفترة أو الحساب، أو يوجد مقترح آخر يحجز النطاق، أو لا توجد صلاحية. حدّث السجل قبل إعادة المحاولة.</p>}
  </section>;
 }

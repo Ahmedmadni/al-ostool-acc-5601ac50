@@ -10,7 +10,7 @@ declare
  iss constant uuid:='a0000000-0000-4000-8000-000000009074';
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
- j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date;
+ j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -173,6 +173,45 @@ begin
  or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
  or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
  then raise exception 'G65_PROPOSAL_REVIEW_INVALID_OR_MUTATED_LEDGER'; end if;
+ -- Cancellation releases the scope but preserves immutable original review.
+ perform set_config('test.user_id',reviewer::text,true);
+ begin
+ perform public.onexa_cancel_reviewed_inventory_adjustment(excess_proposal_id,'self');
+ raise exception 'G65_SELF_CANCELLATION_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_SELF_CANCELLATION_FORBIDDEN' then raise; end if; end;
+ replacement_review_id:=public.onexa_submit_inventory_count_review(e,b,wh,item,'SAR','5',now(),'replacement-count','6','60',observed_at);
+ perform set_config('test.user_id',maker::text,true);
+ perform public.onexa_decide_inventory_count_review(replacement_review_id,'reviewed','replacement count review');
+ preview:=public.onexa_preview_inventory_shortage_adjustment(replacement_review_id,current_period,current_day,'G65-COST','replacement shortage');
+ begin
+ perform public.onexa_submit_inventory_adjustment_proposal(replacement_review_id,current_period,current_day,'G65-COST','replacement shortage',preview);
+ raise exception 'G65_REVIEWED_SCOPE_RELEASED_PREMATURELY';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_PROPOSAL_ALREADY_EXISTS_OR_SCOPE_HELD' then raise; end if; end;
+ begin
+ perform public.onexa_cancel_reviewed_inventory_adjustment(excess_proposal_id,' ');
+ raise exception 'G65_EMPTY_CANCELLATION_REASON_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_CANCELLATION_REASON_REQUIRED' then raise; end if; end;
+ perform set_config('test.tenant_id','tenant-smoke-B',true);
+ perform set_config('test.user_id','b0000000-0000-4000-8000-000000000011',true);
+ begin
+ perform public.onexa_cancel_reviewed_inventory_adjustment(excess_proposal_id,'foreign');
+ raise exception 'G65_CROSS_TENANT_CANCELLATION_ALLOWED';
+ exception when others then if sqlerrm not in ('ONEXA_ADJUSTMENT_PROPOSAL_NOT_FOUND','ONEXA_ADJUSTMENT_CANCELLATION_FORBIDDEN') then raise; end if; end;
+ perform set_config('test.tenant_id','tenant-smoke-A',true);
+ perform set_config('test.user_id',maker::text,true);
+ perform public.onexa_cancel_reviewed_inventory_adjustment(excess_proposal_id,'superseded by new count');
+ if not exists(select 1 from public.onexa_inventory_adjustment_proposals where id=excess_proposal_id
+ and status='reviewed' and reviewed_by=maker and review_note='independent proposal review only'
+ and cancelled_by=maker and cancelled_at is not null and cancellation_reason='superseded by new count' and evidence=excess_preview)
+ then raise exception 'G65_CANCELLATION_DESTROYED_EVIDENCE'; end if;
+ begin
+ perform public.onexa_cancel_reviewed_inventory_adjustment(excess_proposal_id,'repeat');
+ raise exception 'G65_REPEAT_CANCELLATION_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_ADJUSTMENT_ALREADY_CANCELLED' then raise; end if; end;
+ replacement_proposal_id:=public.onexa_submit_inventory_adjustment_proposal(replacement_review_id,current_period,current_day,'G65-COST','replacement shortage',preview);
+ if replacement_proposal_id is null or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
+ then raise exception 'G65_CANCEL_RELEASE_OR_LEDGER_INTEGRITY_FAILED'; end if;
  if has_table_privilege('authenticated','public.onexa_inventory_adjustment_proposals','INSERT')
  or has_table_privilege('authenticated','public.onexa_inventory_adjustment_proposals','UPDATE')
  or has_table_privilege('authenticated','public.onexa_inventory_adjustment_proposals','DELETE') then
