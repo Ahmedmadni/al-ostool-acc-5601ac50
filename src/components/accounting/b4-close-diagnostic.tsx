@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { callB4ReadRpc } from "@/lib/accounting/b4-read-rpc";
 import { Button } from "@/components/ui/button";
 import { exportToExcel } from "@/lib/export";
 import { CLOSE_BLOCKERS, validateCloseDiagnostic } from "@/lib/accounting/b4-close-diagnostic";
@@ -14,7 +14,7 @@ export function B4CloseDiagnostic({principal,entity,period}:{principal:string;en
     staleTime:0,
     gcTime:0,
     queryFn:async()=>{
-      const {data,error}=await supabase.rpc("onexa_b4_close_precheck",{_legal_entity_id:entity,_period_code:period});
+      const {data,error}=await callB4ReadRpc("onexa_b4_close_precheck",{_legal_entity_id:entity,_period_code:period});
       if(error) throw error;
       return validateCloseDiagnostic(data,entity,period);
     },

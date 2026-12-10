@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
+import { callB4ReadRpc } from "@/lib/accounting/b4-read-rpc";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,7 +49,7 @@ function Report({ principal }: { principal: string }) {
     retry:false,
     queryFn:async()=>{
       if(!requested) throw new Error("حدد نطاق التقرير.");
-      const {data,error}=await supabase.rpc("onexa_b4_trial_balance",{
+      const {data,error}=await callB4ReadRpc("onexa_b4_trial_balance",{
         _legal_entity_id:requested.legalEntityId,_period_code:requested.period,_currency:requested.currency,
       });
       if(error) throw error;
