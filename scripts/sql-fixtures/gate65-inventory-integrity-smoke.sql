@@ -23,6 +23,12 @@ declare
  maker constant uuid:='a0000000-0000-4000-8000-000000000011';
  reviewer constant uuid:='a0000000-0000-4000-8000-000000000012';
  j uuid; k uuid; preview jsonb; observed_at timestamptz; count_review_id uuid; stale_review_id uuid; excess_review_id uuid; prior_journal_count bigint; proposal_id uuid; excess_proposal_id uuid; excess_preview jsonb; shortage_preview jsonb; current_period text; current_day date; replacement_review_id uuid; replacement_proposal_id uuid; simulation jsonb; handoff_id uuid; wf_id uuid; prior_doc_count bigint; adjustment_doc uuid; control_doc uuid; control_wf uuid; control_instance uuid; adjustment_instance uuid; review_step uuid; approve_step uuid; publish_contract jsonb; posted_adjustment uuid;
+ published_excess_item constant uuid:='a0000000-0000-4000-8000-000000009081';
+ published_excess_wh constant uuid:='a0000000-0000-4000-8000-000000009082';
+ published_excess_receipt constant uuid:='a0000000-0000-4000-8000-000000009083';
+ published_excess_review_id uuid; published_excess_proposal_id uuid; published_excess_doc uuid;
+ published_excess_instance uuid; published_excess_receipt_journal uuid; published_excess_posted_journal uuid;
+ published_excess_observed_at timestamptz; published_excess_preview jsonb;
 begin
  if current_database()<>'onexa_gate_test' then raise exception 'G65_DISPOSABLE_ONLY'; end if;
  perform set_config('test.tenant_id','tenant-smoke-A',true);
@@ -569,6 +575,99 @@ begin
  or (select count(*) from public.onexa_journal_headers)<>prior_journal_count
  or not exists(select 1 from public.onexa_inventory_balances where item_id=item and quantity_on_hand=6 and inventory_value=60)
  then raise exception 'G65_SUBMITTED_ADJUSTMENT_CANCEL_FAILED'; end if;
+ -- Exercise the existing private publisher in the opposite direction too.
+ -- This excess uses exact SAR whole-halalah value; the earlier 24.6914
+ -- simulation remains outside the supported posting precision contract.
+ if to_regprocedure('onexa_private.post_inventory_adjustment_atomic(uuid)') is not null then
+ perform set_config('test.user_id',reviewer::text,true);
+ insert into public.inventory_items(id,tenant_id) values(published_excess_item,'tenant-smoke-A');
+ insert into public.inventory_warehouses(id,tenant_id) values(published_excess_wh,'tenant-smoke-A');
+ insert into public.onexa_business_documents(id,tenant_id,legal_entity_id,branch_id,document_type,module_key,status,currency,accounting_date,gross_total,subtotal,created_by,dimensions)
+ values(published_excess_receipt,'tenant-smoke-A',e,b,'inventory_receipt','inventory','approved','SAR','2026-11-10',60,60,maker,'{}');
+ insert into public.onexa_business_document_lines(tenant_id,document_id,item_id,warehouse_id,quantity,unit_price,tax_amount,net_amount,gross_amount)
+ values('tenant-smoke-A',published_excess_receipt,published_excess_item,published_excess_wh,6,10,0,60,60);
+ published_excess_receipt_journal:=public.onexa_post_inventory_document(published_excess_receipt,'2026-11');
+ if published_excess_receipt_journal is null
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=published_excess_item and quantity_on_hand=6 and inventory_value=60)
+ then raise exception 'G65_PUBLISHED_EXCESS_BASELINE_INVALID'; end if;
+ select updated_at into strict published_excess_observed_at from public.onexa_inventory_balances where item_id=published_excess_item;
+ published_excess_review_id:=public.onexa_submit_inventory_count_review(e,b,published_excess_wh,published_excess_item,'SAR','8',now(),'published-excess-count','6','60',published_excess_observed_at);
+ perform set_config('test.user_id',maker::text,true);
+ perform public.onexa_decide_inventory_count_review(published_excess_review_id,'reviewed','independent published excess count');
+ perform public.onexa_submit_excess_valuation(published_excess_review_id,'12.50','synthetic invoice','exact SAR excess cost');
+ perform set_config('test.user_id',reviewer::text,true);
+ perform public.onexa_decide_excess_valuation(published_excess_review_id,'reviewed','independent exact excess valuation');
+ perform set_config('test.user_id',maker::text,true);
+ published_excess_preview:=public.onexa_preview_inventory_excess_adjustment(published_excess_review_id,current_period,current_day,'G65-GRNI','published excess');
+ published_excess_proposal_id:=public.onexa_submit_inventory_adjustment_proposal(published_excess_review_id,current_period,current_day,'G65-GRNI','published excess',published_excess_preview);
+ perform set_config('test.user_id',reviewer::text,true);
+ perform public.onexa_decide_inventory_adjustment_proposal(published_excess_proposal_id,'reviewed','independent published excess review');
+ perform public.onexa_prepare_inventory_adjustment_handoff(published_excess_proposal_id);
+ published_excess_doc:=public.onexa_create_inventory_adjustment_draft(published_excess_proposal_id);
+ published_excess_instance:=public.onexa_submit_inventory_adjustment_draft(published_excess_proposal_id);
+ perform set_config('test.user_id','a0000000-0000-4000-8000-000000000013',true);
+ if public.onexa_approve_inventory_adjustment_step(published_excess_proposal_id,review_step,'published excess review') is distinct from 'submitted'
+ then raise exception 'G65_PUBLISHED_EXCESS_REVIEW_FAILED'; end if;
+ perform set_config('test.user_id','a0000000-0000-4000-8000-000000000014',true);
+ if public.onexa_approve_inventory_adjustment_step(published_excess_proposal_id,approve_step,'published excess approval') is distinct from 'approved'
+ then raise exception 'G65_PUBLISHED_EXCESS_APPROVAL_FAILED'; end if;
+ perform set_config('test.user_id','a0000000-0000-4000-8000-000000000015',true);
+ publish_contract:=onexa_private.inventory_adjustment_publish_contract(published_excess_proposal_id);
+ if publish_contract->>'movement_type' is distinct from 'adjustment_in'
+ or (publish_contract->>'quantity_delta')::numeric is distinct from 2::numeric
+ or (publish_contract->>'value_delta')::numeric is distinct from 25::numeric
+ or (publish_contract->>'after_quantity')::numeric is distinct from 8::numeric
+ or (publish_contract->>'after_value')::numeric is distinct from 85::numeric
+ or (select count(*) from public.onexa_journal_headers)<>prior_journal_count+1
+ then raise exception 'G65_PUBLISHED_EXCESS_CONTRACT_INVALID'; end if;
+ -- A late Gate64 failure must roll back the increase, stock and every receipt.
+ perform set_config('test.adjustment_fault','on',true);
+ begin
+ perform onexa_private.post_inventory_adjustment_atomic(published_excess_proposal_id);
+ raise exception 'G65_PUBLISHED_EXCESS_LATE_FAILURE_NOT_TRIGGERED';
+ exception when others then if sqlerrm<>'G65_INJECTED_LATE_POST_FAILURE' then raise; end if; end;
+ perform set_config('test.adjustment_fault','off',true);
+ if (select count(*) from public.onexa_journal_headers)<>prior_journal_count+1
+ or exists(select 1 from public.onexa_inventory_movements where source_document_id=published_excess_doc)
+ or exists(select 1 from onexa_private.inventory_adjustment_post_receipts receipt where receipt.proposal_id=published_excess_proposal_id)
+ or exists(select 1 from public.onexa_posting_registry where tenant_id='tenant-smoke-A' and source_document_id=published_excess_doc::text)
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=published_excess_item and quantity_on_hand=6 and inventory_value=60)
+ or not exists(select 1 from public.onexa_business_documents where id=published_excess_doc and status='approved' and posted_journal_id is null)
+ or not exists(select 1 from public.onexa_approval_instances where id=published_excess_instance and status='awaiting_post')
+ then raise exception 'G65_PUBLISHED_EXCESS_LATE_FAILURE_PARTIAL_WRITE'; end if;
+ published_excess_posted_journal:=onexa_private.post_inventory_adjustment_atomic(published_excess_proposal_id);
+ if published_excess_posted_journal is null or (select count(*) from public.onexa_journal_headers)<>prior_journal_count+2
+ or not exists(select 1 from public.onexa_inventory_balances where item_id=published_excess_item and quantity_on_hand=8 and inventory_value=85)
+ or not exists(select 1 from public.onexa_inventory_movements where source_document_id=published_excess_doc and journal_id=published_excess_posted_journal
+ and movement_type='adjustment_in' and quantity_delta=2 and value_delta=25 and unit_cost=12.5)
+ or not exists(select 1 from public.onexa_journal_lines where journal_id=published_excess_posted_journal and line_number=1 and account_code='G65-STOCK' and debit=25 and credit=0)
+ or not exists(select 1 from public.onexa_journal_lines where journal_id=published_excess_posted_journal and line_number=2 and account_code='G65-GRNI' and debit=0 and credit=25)
+ or not exists(select 1 from public.onexa_posting_registry where tenant_id='tenant-smoke-A' and source_document_type='inventory_adjustment'
+ and source_document_id=published_excess_doc::text and journal_id=published_excess_posted_journal)
+ or not exists(select 1 from public.onexa_business_documents where id=published_excess_doc and status='posted' and posted_journal_id=published_excess_posted_journal)
+ or not exists(select 1 from public.onexa_approval_instances where id=published_excess_instance and status='completed')
+ then raise exception 'G65_PUBLISHED_EXCESS_ATOMIC_POST_INVALID'; end if;
+ if onexa_private.post_inventory_adjustment_atomic(published_excess_proposal_id) is distinct from published_excess_posted_journal
+ or (select count(*) from public.onexa_inventory_movements where source_document_id=published_excess_doc)<>1
+ or (select count(*) from public.onexa_approval_decisions where instance_id=published_excess_instance)<>3
+ then raise exception 'G65_PUBLISHED_EXCESS_REPLAY_DUPLICATED'; end if;
+ perform set_config('test.user_id',reviewer::text,true);
+ if not exists(select 1 from public.onexa_inventory_stock_rollforward where item_id=published_excess_item
+ and diagnostic_status='recorded_movements_agree' and recorded_quantity=8 and recorded_value=85
+ and quantity_difference=0 and value_difference=0 and not physical_count_certified)
+ then raise exception 'G65_PUBLISHED_EXCESS_ROLLFORWARD_INVALID'; end if;
+ perform set_config('test.user_id','a0000000-0000-4000-8000-000000000015',true);
+ begin
+ perform public.onexa_reverse_journal(published_excess_posted_journal,current_day,current_period,'excess still requires compensation');
+ raise exception 'G65_PUBLISHED_EXCESS_GL_ONLY_REVERSAL_ALLOWED';
+ exception when others then
+ if sqlerrm not in ('ONEXA_ADJUSTMENT_ATOMIC_PUBLISHER_REQUIRED','ONEXA_INVENTORY_STOCK_COMPENSATION_REQUIRED') then raise; end if; end;
+ perform set_config('test.user_id',reviewer::text,true);
+ begin
+ perform public.onexa_cancel_reviewed_inventory_adjustment(published_excess_proposal_id,'posted excess requires compensation');
+ raise exception 'G65_PUBLISHED_EXCESS_CANCEL_ALLOWED';
+ exception when others then if sqlerrm<>'ONEXA_POSTED_ADJUSTMENT_COMPENSATION_REQUIRED' then raise; end if; end;
+ end if;
  raise exception 'G65_ROLLBACK_FIXTURE';
  exception when others then if sqlerrm<>'G65_ROLLBACK_FIXTURE' then raise; end if; end;
  if has_table_privilege('authenticated','onexa_private.adjustment_submission_permits','INSERT')
