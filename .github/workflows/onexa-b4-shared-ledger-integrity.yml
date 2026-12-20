@@ -192,3 +192,5 @@ jobs:
         run: psql -X -v ON_ERROR_STOP=1 -f supabase/manual-packages/onexa_inventory_adjustment_rollforward_REVIEW_ONLY.sql
       - name: Verify atomic adjustment with actual Gate64 and injected late failure
         run: psql -X -v ON_ERROR_STOP=1 -f scripts/sql-fixtures/gate65-inventory-integrity-smoke.sql
+      - name: Verify adjustment posting and cancellation across independent sessions
+        run: bash scripts/sql-fixtures/onexa-inventory-adjustment-concurrency.sh
