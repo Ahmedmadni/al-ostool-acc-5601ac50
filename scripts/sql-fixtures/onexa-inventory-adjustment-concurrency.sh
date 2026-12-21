@@ -90,6 +90,6 @@ SQL
  if [[ "$n" == 3 ]]; then want='0|0|0|0|2|cancelled|6.000000|60.0000|t|0'
  else want='1|1|1|1|3|posted|5.000000|50.0000|f|0';fi
  [[ "$counts" == "$want" ]] || { echo "ADJUSTMENT_RACE_INVALID_RECEIPT: $counts";exit 1; }
- echo "ADJUSTMENT_RACE_$n_PASSED: competitor queued; exact final receipts"
+ echo "ADJUSTMENT_RACE_${n}_PASSED: competitor queued; exact final receipts"
 done
 echo 'ALL_ADJUSTMENT_RACES_PASSED=3'

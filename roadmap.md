@@ -1,5 +1,7 @@
 # ONEXA development acceptance
 
+- [ ] Phase 50 — accept the existing private excess adjustment publisher and three independent-session posting/cancellation races against disposable synthetic PostgreSQL. No production installation, feature activation, scope release or compensating reversal. Full workflow result pending; restored Staging and finance/security acceptance remain required.
+
 - [x] November 30 Phase 49 — local synthetic acceptance completed December 13: all 72 executable shared-ledger workflow steps passed, including receipt-aware rollforward, historical receipt verification, balanced-tamper rejection and GL-only reversal denial. Five report test commands and `oj typecheck -b --noEmit` passed. See `docs/runbooks/onexa-phase49-local-acceptance-2026-12-13.md`. This is not remote CI or restored Staging acceptance; scope release, compensating reversal, physical/opening certification and production activation remain blocked.
 
 - [x] November 30 Phase 48 — local synthetic acceptance completed December 13: exact historical adjustment replay, balanced GL tamper rejection and later fiscal closure checks passed within the 72-step workflow. Private only; scope hold, compensation, excess-publisher and adjustment-specific concurrency acceptance remain pending. Remote CI and restored Staging pending; no production changes.
