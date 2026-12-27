@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { createPersonalNoteSubmissionGate } from "@/lib/personal-note-submission";
 import { PageHeader } from "@/components/layout/page-header";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -57,6 +58,8 @@ function NotesPage() {
   const [newContent, setNewContent] = useState("");
   const [newColor, setNewColor] = useState("yellow");
   const [newDue, setNewDue] = useState("");
+  const [submitOnce] = useState(createPersonalNoteSubmissionGate);
+  const [adding, setAdding] = useState(false);
 
   const { data: notes = [] } = useQuery({
     queryKey: ["personal-notes", user?.id],
@@ -74,24 +77,31 @@ function NotesPage() {
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["personal-notes"] });
 
-  const addNote = async () => {
+  const addNote = () => submitOnce(async () => {
     if (!user?.id) return;
     if (!newTitle.trim() && !newContent.trim()) {
       toast.error("اكتب عنواناً أو محتوى للملاحظة");
       return;
     }
-    const { error } = await supabase.from("personal_notes" as any).insert({
-      user_id: user.id,
-      title: newTitle.trim() || null,
-      content: newContent,
-      color: newColor,
-      due_date: newDue || null,
-    } as any);
-    if (error) { toast.error(error.message); return; }
-    setNewTitle(""); setNewContent(""); setNewDue(""); setNewColor("yellow");
-    toast.success("تمت إضافة الملاحظة");
-    refresh();
-  };
+    setAdding(true);
+    try {
+      const { error } = await supabase.from("personal_notes" as any).insert({
+        user_id: user.id,
+        title: newTitle.trim() || null,
+        content: newContent,
+        color: newColor,
+        due_date: newDue || null,
+      } as any);
+      if (error) { toast.error(error.message); return; }
+      setNewTitle(""); setNewContent(""); setNewDue(""); setNewColor("yellow");
+      toast.success("تمت إضافة الملاحظة");
+      await refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذرت إضافة الملاحظة");
+    } finally {
+      setAdding(false);
+    }
+  });
 
   const toggleDone = async (n: Note) => {
     const next = !n.is_done;
@@ -200,8 +210,8 @@ function NotesPage() {
           <Plus className="w-4 h-4" /> ملاحظة جديدة
         </div>
         <div className="grid md:grid-cols-3 gap-3">
-          <Input placeholder="العنوان (اختياري)" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} />
-          <Select value={newColor} onValueChange={setNewColor}>
+          <Input placeholder="العنوان (اختياري)" disabled={adding} value={newTitle} onChange={(e) => setNewTitle(e.target.value)} />
+          <Select value={newColor} onValueChange={setNewColor} disabled={adding}>
             <SelectTrigger><SelectValue placeholder="اللون" /></SelectTrigger>
             <SelectContent>
               {COLORS.map((c) => (
@@ -213,17 +223,18 @@ function NotesPage() {
               ))}
             </SelectContent>
           </Select>
-          <Input type="date" value={newDue} onChange={(e) => setNewDue(e.target.value)} />
+          <Input type="date" disabled={adding} value={newDue} onChange={(e) => setNewDue(e.target.value)} />
         </div>
         <Textarea
           className="mt-3"
           rows={3}
           placeholder="اكتب ملاحظتك، فكرتك، أو خطوات تنفيذ المهمة..."
+          disabled={adding}
           value={newContent}
           onChange={(e) => setNewContent(e.target.value)}
         />
         <div className="flex justify-end mt-3">
-          <Button onClick={addNote} className="gap-2"><Plus className="w-4 h-4" /> إضافة</Button>
+          <Button onClick={addNote} disabled={adding} aria-busy={adding} className="gap-2"><Plus className="w-4 h-4" /> {adding ? "جارٍ الإضافة..." : "إضافة"}</Button>
         </div>
       </Card>
 

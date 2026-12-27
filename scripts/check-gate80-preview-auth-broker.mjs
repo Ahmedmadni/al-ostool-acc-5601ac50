@@ -5,6 +5,7 @@
  * never a real auth token, Supabase project, browser account or network call.
  */
 import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
@@ -55,6 +56,7 @@ function sessionEnvironment({host=PREVIEW,framed=true,ancestor=EDITOR,
       queueMicrotask(()=>{
         for(const listener of [...listeners]) listener({
           origin:ancestor,
+          source:parent,
           data: { type:"lovable-preview-auth:result",requestId:message.requestId,ok:true,value },
         });
       });
@@ -70,6 +72,7 @@ function sessionEnvironment({host=PREVIEW,framed=true,ancestor=EDITOR,
     document:{ referrer:ancestor+"/editor" },
     URL,
     Math,
+    crypto: webcrypto,
     Date,
     Promise,
     setTimeout: (fn,ms) => setTimeout(fn,Math.min(ms,30)),
